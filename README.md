@@ -26,8 +26,8 @@ watchlist turns up.
 - A total sensor with the best deals over all your stores.
 - A **watchlist**: keywords such as `salmon, Ben & Jerry, cheese`, with an event (and so a push notification)
   when a match appears.
-- A **dashboard card** with search, grouping per product group, discount and price filters, sorting and a store
-  picker. It works on a phone, a tablet and a wide screen.
+- A **dashboard card** with search, grouping per product group, discount, best-before and price filters, sorting
+  and a store picker. It works on a phone, a tablet and a wide screen.
 - A **cart button** on every product that puts it on any Home Assistant to-do list as
   `Koopjes (40%) Product name`, and takes it off again with a second tap.
 - Several hubs (for example stores near home and near work) in one card.
@@ -144,6 +144,8 @@ At the top of the card:
 - **Search** for a product or brand.
 - **Groeperen** (group): show the products per product group, as in the AH app.
 - **Korting** (discount): *Vanaf* = this discount or more, *Precies* = exactly this discount.
+- **THT** (best-before date): *Precies* = exactly today, tomorrow or the day after; *Uiterlijk* = at the latest
+  tomorrow or the day after; *Nog goed* = still good for at least 1, 2, 3 or 4 days.
 - **Prijs (€)** (price): only products with a new price from … to … (both included).
 - **Sorteren** (sort): highest discount, biggest saving, lowest price, expires first, or name.
 
@@ -165,6 +167,8 @@ min_discount: 35          # start with: only 35% off or more
 # exact_discount: 40      # or: only exactly 40% off
 # min_price: 0.50         # only a new price from € 0.50 ...
 # max_price: 1.40         # ... up to and including € 1.40
+# best_before: tomorrow  # THT filter: today | tomorrow | day_after_tomorrow | until_tomorrow |
+#                        # until_day_after_tomorrow | after_today | after_tomorrow | min_3_days | min_4_days
 sort: discount            # discount | saving | price | expiry | name
 group_by_category: false  # start with grouping per product group on
 group_by_store: true      # false = one grid over all stores

@@ -12,6 +12,8 @@
  *   exact_discount: 40       # or only products with exactly this discount (%)
  *   min_price: 0.50          # only products with a new price from ...
  *   max_price: 1.40          # ... up to and including this price (euro)
+ *   best_before: tomorrow    # THT filter: today | tomorrow | day_after_tomorrow | until_tomorrow |
+ *                            # until_day_after_tomorrow | after_today | after_tomorrow | min_3_days | min_4_days
  *   sort: discount           # discount | saving | price | expiry | name
  *   group_by_category: false # products per product group (like the AH app); checkbox "Groeperen" in the card
  *   group_by_store: true     # false = one grid over all stores
@@ -40,7 +42,7 @@
  *     group: default
  *     group: 15px            # product group headers (when grouping)
  */
-const CARD_VERSION = "0.1.23";
+const CARD_VERSION = "0.1.24";
 const ALL_STORES = "Alle winkels";  // first option of the select entity
 
 const esc = (s) =>
@@ -48,6 +50,45 @@ const esc = (s) =>
 
 const euro = (v) =>
   v === null || v === undefined || v === "" ? "" : new Intl.NumberFormat("nl-NL", { style: "currency", currency: "EUR" }).format(v);
+
+// Days until the best-before date (0 = today), or null without a date.
+function daysLeft(iso) {
+  if (!iso) return null;
+  const d = new Date(iso + "T00:00:00");
+  if (isNaN(d)) return null;
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  return Math.round((d - today) / 86400000);
+}
+
+/*
+ * Best-before (THT) filter. Value "eq:N" = exactly N days left, "min:N" = at least N days left,
+ * "max:N" = at most N days left. In YAML also by name, e.g. best_before: tomorrow.
+ */
+const EXPIRY = [
+  ["", "Alle data", null],
+  ["Precies", [["eq:0", "Vandaag"], ["eq:1", "Morgen"], ["eq:2", "Overmorgen"]]],
+  ["Uiterlijk", [["max:1", "Vandaag of morgen"], ["max:2", "T/m overmorgen"]]],
+  ["Nog goed", [["min:1", "Na vandaag (≥ 1 dag)"], ["min:2", "Na morgen (≥ 2 dagen)"], ["min:3", "≥ 3 dagen"], ["min:4", "≥ 4 dagen"]]],
+];
+const EXPIRY_NAMES = {
+  today: "eq:0", tomorrow: "eq:1", day_after_tomorrow: "eq:2",
+  until_tomorrow: "max:1", until_day_after_tomorrow: "max:2",
+  after_today: "min:1", after_tomorrow: "min:2", min_3_days: "min:3", min_4_days: "min:4",
+};
+function expiryValue(v) {
+  const text = String(v ?? "").trim().toLowerCase();
+  if (EXPIRY_NAMES[text]) return EXPIRY_NAMES[text];
+  return /^(eq|min|max):\d+$/.test(text) ? text : "";
+}
+function expiryMatch(filter, iso) {
+  if (!filter) return true;
+  const days = daysLeft(iso);
+  if (days === null) return false;
+  const [kind, value] = filter.split(":");
+  const n = Number(value);
+  return kind === "eq" ? days === n : kind === "max" ? days <= n : days >= n;
+}
 
 function expiryInfo(iso) {
   if (!iso) return { text: "", urgent: false };
@@ -199,6 +240,7 @@ class AHLaatsteKansCard extends HTMLElement {
         : `min:${Number(this._config.min_discount) || 0}`,
       minPrice: price(this._config.min_price),
       maxPrice: price(this._config.max_price),
+      expiry: expiryValue(this._config.best_before),
       sort: SORTS[this._config.sort] ? this._config.sort : "discount",
       // `sort: group` was the old way to turn grouping on.
       group: !!this._config.group_by_category || this._config.sort === "group",
@@ -227,6 +269,7 @@ class AHLaatsteKansCard extends HTMLElement {
       if (/^(min|eq):\d+$/.test(saved.disc || "")) ui.disc = saved.disc;
       if (SORTS[saved.sort]) ui.sort = saved.sort;
       for (const k of ["minPrice", "maxPrice"]) if (k in saved) ui[k] = price(saved[k]);
+      if (typeof saved.expiry === "string") ui.expiry = expiryValue(saved.expiry);
       return ui;
     } catch (err) {
       return {};
@@ -235,9 +278,9 @@ class AHLaatsteKansCard extends HTMLElement {
 
   _uiChanged() {
     if (this._config.remember !== false) {
-      const { group, disc, sort, minPrice, maxPrice } = this._ui;
+      const { group, disc, sort, minPrice, maxPrice, expiry } = this._ui;
       try {
-        localStorage.setItem(this._uiKey(), JSON.stringify({ group, disc, sort, minPrice, maxPrice }));
+        localStorage.setItem(this._uiKey(), JSON.stringify({ group, disc, sort, minPrice, maxPrice, expiry }));
       } catch (err) {
         /* private mode or storage full: just do not remember */
       }
@@ -402,8 +445,14 @@ class AHLaatsteKansCard extends HTMLElement {
         }
         .controls .search input { all: unset; flex: 1; min-width: 0; font: inherit; color: var(--primary-text-color); }
         .controls .search input::placeholder { color: var(--secondary-text-color); }
-        .controls .row { display: grid; grid-template-columns: minmax(0, 0.8fr) minmax(0, 1fr) minmax(0, 1.2fr) minmax(0, 1fr); gap: 8px; }
-        @container (max-width: 560px) { .controls .row { grid-template-columns: 1fr 1fr; } }
+        .controls .row {
+          display: grid; gap: 8px;
+          grid-template-columns: minmax(0, 0.8fr) minmax(0, 1fr) minmax(0, 1.1fr) minmax(0, 1.1fr) minmax(0, 1fr);
+        }
+        @container (max-width: 700px) {
+          .controls .row { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+          .controls .field.price { order: 9; grid-column: 1 / -1; }
+        }
         .field {
           position: relative; display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 6px 10px;
           border-radius: 10px; background: rgba(127, 127, 127, 0.12); border: 1px solid var(--divider-color);
@@ -495,6 +544,11 @@ class AHLaatsteKansCard extends HTMLElement {
                        <optgroup label="Vanaf">${DISCOUNTS.slice(0, -1).map((v) => `<option value="min:${v}">≥ ${v}%</option>`).join("")}</optgroup>
                        <optgroup label="Precies">${DISCOUNTS.map((v) => `<option value="eq:${v}">${v}%</option>`).join("")}</optgroup>
                      </select></label>
+                   <label class="field sel"><span class="lbl">THT</span>
+                     <select id="tht">${EXPIRY.map(([group, opts, _]) =>
+                       Array.isArray(opts)
+                         ? `<optgroup label="${group}">${opts.map(([v, l]) => `<option value="${v}">${l}</option>`).join("")}</optgroup>`
+                         : `<option value="">${opts}</option>`).join("")}</select></label>
                    <div class="field price"><span class="lbl">Prijs (€)</span>
                      <span class="val"><input id="pmin" type="text" inputmode="decimal" placeholder="van" title="Nieuwe prijs vanaf">tot<input id="pmax" type="text" inputmode="decimal" placeholder="tot" title="Nieuwe prijs tot en met"></span></div>
                    <label class="field sel"><span class="lbl">Sorteren</span>
@@ -533,6 +587,9 @@ class AHLaatsteKansCard extends HTMLElement {
       pmin.addEventListener("input", () => { this._ui.minPrice = price(pmin.value); this._uiChanged(); });
       pmax.addEventListener("input", () => { this._ui.maxPrice = price(pmax.value); this._uiChanged(); });
       sort.value = this._ui.sort;
+      const tht = root.getElementById("tht");
+      tht.value = this._ui.expiry;
+      tht.addEventListener("change", () => { this._ui.expiry = tht.value; this._uiChanged(); });
       const grp = root.getElementById("grp");
       const grpText = root.getElementById("grpText");
       grp.checked = this._ui.group;
@@ -557,6 +614,7 @@ class AHLaatsteKansCard extends HTMLElement {
       .filter((i) => (kind === "eq" ? (i.discount || 0) === disc : (i.discount || 0) >= disc))
       .filter((i) => minPrice === null || (i.price ?? -1) >= minPrice - 0.001)
       .filter((i) => maxPrice === null || (i.price ?? Infinity) <= maxPrice + 0.001)
+      .filter((i) => expiryMatch(this._ui.expiry, i.expires))
       .filter((i) => !text || `${i.title} ${i.brand}`.toLowerCase().includes(text))
       .sort(this._ui.group
         ? (a, b) => category(a).localeCompare(category(b), "nl") || SORTS[this._ui.sort].fn(a, b)
