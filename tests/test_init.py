@@ -283,6 +283,9 @@ async def test_options_settings(hass: HomeAssistant, mock_api) -> None:
     result = await hass.config_entries.options.async_configure(result["flow_id"], {"scan_interval": 60})
     await hass.async_block_till_done()
     assert hass.states.get(store).attributes["todo_list"] is None
+    # An emptied watchlist stays empty (the frontend leaves an empty field out of the input).
+    assert entry.options["keywords"] == ""
+    assert hass.states.get("sensor.ah_laatste_kans_laatste_kans_watchlist").state == "0"
 
 
 # ---------- token refresh does not reload; auth failure starts reauth ----------

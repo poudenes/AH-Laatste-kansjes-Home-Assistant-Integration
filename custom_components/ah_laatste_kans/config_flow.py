@@ -299,7 +299,11 @@ class AHOptionsFlow(OptionsFlow):
                             unit_of_measurement="min",
                         )
                     ),
-                    vol.Optional(CONF_KEYWORDS, default=options.get(CONF_KEYWORDS, "")): TextSelector(
+                    # Suggested, not default: an emptied field is left out of the input, and a default
+                    # would then put the old keywords back.
+                    vol.Optional(
+                        CONF_KEYWORDS, description={"suggested_value": options.get(CONF_KEYWORDS) or None}
+                    ): TextSelector(
                         TextSelectorConfig(multiline=True)
                     ),
                     # Suggested (not default), so the field can be emptied again.
