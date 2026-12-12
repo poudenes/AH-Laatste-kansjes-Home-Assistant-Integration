@@ -157,6 +157,10 @@ class AHApi:
     def tokens(self) -> dict[str, Any]:
         return dict(self._tokens)
 
+    def set_tokens(self, tokens: dict[str, Any]) -> None:
+        """Take over a login (e.g. from another hub, or after logging in again)."""
+        self._tokens = dict(tokens or {})
+
     def _headers(self, auth: bool) -> dict[str, str]:
         headers = {
             "User-Agent": USER_AGENT,

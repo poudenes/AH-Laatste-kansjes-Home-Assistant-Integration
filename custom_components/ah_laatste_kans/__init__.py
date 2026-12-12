@@ -4,18 +4,16 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import Any
 
 from homeassistant.components.frontend import add_extra_js_url
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import config_validation as cv, device_registry as dr
-from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.typing import ConfigType
 
-from .api import AHApi
+from .account import shared_api
 from .const import CARD_URL, CONF_COUNTRY, CONF_STORES, CONF_TOKENS, DOMAIN, VERSION
 from .coordinator import AHConfigEntry, AHCoordinator, notified_store_key
 
@@ -34,13 +32,9 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: AHConfigEntry) -> bool:
-    """Set up one AH account with its stores."""
-
-    def save_tokens(tokens: dict[str, Any]) -> None:
-        # Refreshed tokens are stored right away, so a restart does not need a new login.
-        hass.config_entries.async_update_entry(entry, data={**entry.data, CONF_TOKENS: tokens})
-
-    api = AHApi(async_get_clientsession(hass), entry.data[CONF_COUNTRY], entry.data.get(CONF_TOKENS), save_tokens)
+    """Set up one hub: its stores, with the login it shares with the other hubs of the same country."""
+    # Refreshed tokens are stored right away in every hub, so a restart does not need a new login.
+    api = shared_api(hass, entry.data[CONF_COUNTRY], entry.data.get(CONF_TOKENS))
     coordinator = AHCoordinator(hass, entry, api)
     await coordinator.async_config_entry_first_refresh()
     entry.runtime_data = coordinator

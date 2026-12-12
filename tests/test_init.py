@@ -380,3 +380,76 @@ async def test_store_select_follows_options(hass: HomeAssistant, mock_api) -> No
     state = hass.states.get(SELECT)
     assert state.attributes["options"] == ["Alle winkels", "AH Vondellaan 200, Utrecht"]
     assert state.state == "Alle winkels"
+
+
+# ---------- one login for every hub ----------
+
+def second_entry(token_overrides: dict[str, Any] | None = None) -> MockConfigEntry:
+    return MockConfigEntry(
+        domain=DOMAIN,
+        title="AH Laatste Kans (1082SG)",
+        data={"country": "NL", "tokens": {**tokens(), **(token_overrides or {})}},
+        options={"postcode": "1082SG", "stores": {"1500": STORES[1]}, "scan_interval": 30, "keywords": ""},
+    )
+
+
+async def test_new_hub_skips_login(hass: HomeAssistant, mock_api) -> None:
+    first = make_entry(stores=STORES[:1])
+    first.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(first.entry_id)
+    await hass.async_block_till_done()
+
+    result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": config_entries.SOURCE_USER})
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {"country": "NL"})
+    assert result["step_id"] == "postcode"  # already logged in: no code needed
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {"postcode": "1082SG", "store_count": 5})
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {"stores": ["1500"]})
+    await hass.async_block_till_done()
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+
+    entries = hass.config_entries.async_entries(DOMAIN)
+    assert len(entries) == 2 and all(e.state is ConfigEntryState.LOADED for e in entries)
+    assert entries[0].runtime_data.api is entries[1].runtime_data.api  # one shared login
+
+
+async def test_refreshed_tokens_saved_in_every_hub(hass: HomeAssistant, mock_api) -> None:
+    first = make_entry()
+    first.add_to_hass(hass)
+    second = second_entry({"access_token": "newer", "expires_at": 99999999999})
+    second.add_to_hass(hass)
+    await hass.config_entries.async_setup(first.entry_id)
+    await hass.async_block_till_done()
+    api = first.runtime_data.api
+    assert api is second.runtime_data.api
+    assert api._tokens["access_token"] == "newer"  # the most recent login of the hubs wins
+
+    api._token_callback({"access_token": "fresh", "refresh_token": "r9", "expires_at": 1})
+    await hass.async_block_till_done()
+    assert first.data["tokens"]["refresh_token"] == "r9"
+    assert second.data["tokens"]["refresh_token"] == "r9"
+    assert first.state is ConfigEntryState.LOADED  # a token update does not reload
+
+
+async def test_logging_in_again_fixes_every_hub(hass: HomeAssistant, mock_api) -> None:
+    first = make_entry()
+    first.add_to_hass(hass)
+    second = second_entry({"refresh_token": "old"})
+    second.add_to_hass(hass)
+    with patch(f"{API}.bargains", AsyncMock(side_effect=AHAuthError("redacted"))):
+        await hass.config_entries.async_setup(first.entry_id)
+        await hass.async_block_till_done()
+        for _ in range(2):
+            for entry in (first, second):
+                await hass.config_entries.async_reload(entry.entry_id)
+                await hass.async_block_till_done()
+    reauths = [f for f in hass.config_entries.flow.async_progress() if f["context"]["source"] == config_entries.SOURCE_REAUTH]
+    assert {f["context"]["entry_id"] for f in reauths} == {first.entry_id, second.entry_id}
+
+    flow = next(f for f in reauths if f["context"]["entry_id"] == first.entry_id)
+    result = await hass.config_entries.flow.async_configure(flow["flow_id"], {"code": "abcdefgh1234"})
+    await hass.async_block_till_done()
+    assert result["type"] is FlowResultType.ABORT and result["reason"] == "reauth_successful"
+    # One login: both hubs have it, both work again, and the other login request is gone.
+    assert first.data["tokens"]["refresh_token"] == "ref" == second.data["tokens"]["refresh_token"]
+    assert first.state is ConfigEntryState.LOADED and second.state is ConfigEntryState.LOADED
+    assert not [f for f in hass.config_entries.flow.async_progress() if f["context"]["source"] == config_entries.SOURCE_REAUTH]

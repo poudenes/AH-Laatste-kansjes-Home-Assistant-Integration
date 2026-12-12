@@ -34,6 +34,7 @@ from homeassistant.helpers.selector import (
     TextSelectorConfig,
 )
 
+from .account import async_new_login, has_login, shared_api
 from .api import AHApi, AHAuthError, AHConnectionError, AHError, extract_code, login_url, store_label
 from .const import (
     CONF_CODE,
@@ -89,6 +90,10 @@ class AHConfigFlow(ConfigFlow, domain=DOMAIN):
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         if user_input is not None:
             self._country = user_input[CONF_COUNTRY]
+            if has_login(self.hass, self._country):
+                # Another hub of this country is already logged in: share that login, no new code needed.
+                self._api = shared_api(self.hass, self._country)
+                return await self.async_step_postcode()
             return await self.async_step_login()
         return self.async_show_form(
             step_id="user",
@@ -122,10 +127,14 @@ class AHConfigFlow(ConfigFlow, domain=DOMAIN):
                     errors["base"] = "cannot_connect"
                 else:
                     if self.source == SOURCE_REAUTH:
-                        entry = self._get_reauth_entry()
-                        return self.async_update_reload_and_abort(
-                            entry, data_updates={CONF_TOKENS: tokens}
-                        )
+                        # One login for every hub of this country: all of them get it and are reloaded.
+                        async_new_login(self.hass, self._country, tokens, self.flow_id)
+                        return self.async_abort(reason="reauth_successful")
+                    if has_login(self.hass, self._country):
+                        # A new hub while the shared login had stopped working: this login fixes all hubs.
+                        async_new_login(self.hass, self._country, tokens, self.flow_id)
+                        self._api = shared_api(self.hass, self._country)
+                        return await self.async_step_postcode()
                     member = tokens.get("member_id")
                     if member:
                         await self.async_set_unique_id(f"{self._country}_{member}")
@@ -152,6 +161,9 @@ class AHConfigFlow(ConfigFlow, domain=DOMAIN):
             self._postcode = user_input[CONF_POSTCODE].replace(" ", "").upper()
             try:
                 stores = await self._api.search_stores(self._postcode, int(user_input[CONF_STORE_COUNT]))
+            except AHAuthError:
+                # The shared login no longer works: log in (this login then goes to every hub).
+                return await self.async_step_login()
             except AHConnectionError:
                 errors["base"] = "cannot_connect"
             except AHError:
@@ -217,7 +229,7 @@ class AHOptionsFlow(OptionsFlow):
         coordinator = getattr(entry, "runtime_data", None)
         if coordinator is not None:
             return coordinator.api
-        return AHApi(async_get_clientsession(self.hass), entry.data[CONF_COUNTRY], entry.data.get(CONF_TOKENS))
+        return shared_api(self.hass, entry.data[CONF_COUNTRY], entry.data.get(CONF_TOKENS))
 
     def _save(self, **changes: Any) -> ConfigFlowResult:
         return self.async_create_entry(data={**self.config_entry.options, **changes})

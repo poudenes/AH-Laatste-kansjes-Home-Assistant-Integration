@@ -42,7 +42,7 @@
  *     group: default
  *     group: 15px            # product group headers (when grouping)
  */
-const CARD_VERSION = "0.1.25";
+const CARD_VERSION = "0.1.26";
 const ALL_STORES = "Alle winkels";  // first option of the select entity
 
 const esc = (s) =>

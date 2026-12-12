@@ -90,6 +90,8 @@ count: Home Assistant only asks you to log in again when AH refuses the login th
   **shopping list** for the cart button on the card (any to-do list, for example HA's Shopping List).
 
 Want stores near two addresses with their own totals? Add the integration a second time with the other postcode.
+All hubs of the same country **share one login**: a new hub skips the login step, and when AH ever asks you to
+log in again, doing it once (for any hub) fixes all of them.
 
 ## Entities
 
