@@ -33,7 +33,7 @@ KANS_DAYS = 60                      # keep the sticker days this long
 BONUS_PERIODS_KEPT = 20
 PERIODS_FOR_CYCLE = 3               # bonus periods needed before the next one is predicted
 FOLDER_EVERY = timedelta(hours=6)   # how often the bonus folder is read
-FOLDER_RETRY = timedelta(hours=1)   # after a failure
+FOLDER_RETRY = timedelta(minutes=15)  # after a failure
 FOLDER_DAYS = 400                   # keep folder history this long
 CYCLE_MAX_DAYS = 42                 # longer promotions (e.g. a 'festive favourite' for weeks) say nothing about a cycle
 
@@ -145,8 +145,8 @@ class ProductTracker:
                 found = await api.bonus_folder(start, end)
                 per_week[(start, end)] = len(found)
                 promotions += found
-        except AHError as err:  # the folder is a nice-to-have
-            _LOGGER.debug("Bonusfolder ophalen mislukt: %s", err)
+        except AHError as err:  # the folder is a nice-to-have: try again in a while
+            _LOGGER.warning("Bonusfolder ophalen mislukt (over %s minuten opnieuw): %s", int(FOLDER_RETRY.total_seconds() // 60), err)
             return
         self._make_view(promotions, sorted(weeks), current, per_week, now)
         segments, index = self.folder["segments"], self.folder["products"]

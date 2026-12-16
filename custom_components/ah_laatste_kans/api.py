@@ -174,6 +174,9 @@ class AHApi:
         self._tokens: dict[str, Any] = dict(tokens or {})
         self._token_callback = token_callback
         self._lock = asyncio.Lock()
+        # Public data (the bonus folder) is read with an anonymous session, as the AH app does before you log in:
+        # it does not depend on (or disturb) your login.
+        self._anon: dict[str, Any] = {"token": None, "expires_at": 0.0}
 
     @property
     def tokens(self) -> dict[str, Any]:
@@ -183,7 +186,7 @@ class AHApi:
         """Take over a login (e.g. from another hub, or after logging in again)."""
         self._tokens = dict(tokens or {})
 
-    def _headers(self, auth: bool) -> dict[str, str]:
+    def _headers(self, auth: bool, bearer: str | None = None) -> dict[str, str]:
         headers = {
             "User-Agent": USER_AGENT,
             "x-client-name": self._cfg["client_id"],
@@ -192,9 +195,41 @@ class AHApi:
             "Accept": "application/json",
             "Content-Type": "application/json",
         }
-        if auth and self._tokens.get("access_token"):
+        if bearer:
+            headers["Authorization"] = f"Bearer {bearer}"
+        elif auth and self._tokens.get("access_token"):
             headers["Authorization"] = f"Bearer {self._tokens['access_token']}"
         return headers
+
+    async def _anon_token(self, force: bool = False) -> str:
+        if force or not self._anon["token"] or time.time() >= self._anon["expires_at"]:
+            data = await self._request(
+                "POST", "/mobile-auth/v1/auth/token/anonymous", json={"clientId": self._cfg["client_id"]}, auth=False
+            )
+            if not (data or {}).get("access_token"):
+                raise AHError("AH gaf geen anonieme sessie")
+            self._anon = {"token": data["access_token"], "expires_at": time.time() + (_num(data.get("expires_in")) or 3600) - 60}
+        return str(self._anon["token"])
+
+    async def _public(self, method: str, path: str, **kwargs: Any) -> Any:
+        """A request with the anonymous session; a refused session is renewed once."""
+        token = await self._anon_token()
+        try:
+            return await self._request(method, path, auth=False, bearer=token, **kwargs)
+        except AHError as err:
+            if err.status not in (401, 403):
+                raise
+            return await self._request(method, path, auth=False, bearer=await self._anon_token(force=True), **kwargs)
+
+    async def public_graphql(self, query: str, variables: dict[str, Any]) -> dict[str, Any]:
+        """GraphQL for public data. Data that came back is used, even when AH reports an error for a part of it."""
+        data = await self._public("POST", "/graphql", json={"query": query, "variables": variables}) or {}
+        errors = data.get("errors") or []
+        if errors and not data.get("data"):
+            raise AHError("; ".join(str(e.get("message", "")) for e in errors) or "onbekende fout")
+        if errors:
+            _LOGGER.debug("AH meldde een fout bij een deel van de gegevens: %s", errors[:2])
+        return data.get("data") or {}
 
     # ---- tokens ----
 
@@ -265,13 +300,14 @@ class AHApi:
         params: list[tuple[str, str]] | None = None,
         auth: bool = True,
         retry: bool = True,
+        bearer: str | None = None,
     ) -> Any:
         if auth:
             await self._ensure_token()
         url = self._cfg["api"] + path
         try:
             async with self._session.request(
-                method, url, json=json, params=params, headers=self._headers(auth), timeout=TIMEOUT
+                method, url, json=json, params=params, headers=self._headers(auth, bearer), timeout=TIMEOUT
             ) as resp:
                 status = resp.status
                 if status < 400:
@@ -343,7 +379,7 @@ class AHApi:
 
     async def bonus_periods(self) -> list[dict[str, str | None]]:
         """The current bonus week(s), and from when the next week can be seen."""
-        data = await self._request("GET", "/mobile-services/bonuspage/v3/metadata")
+        data = await self._public("GET", "/mobile-services/bonuspage/v3/metadata")
         return [
             {"start": p.get("bonusStartDate"), "end": p.get("bonusEndDate"), "next_visible": p.get("nextPeriodVisibleFrom")}
             for p in (data or {}).get("periods") or []
@@ -352,11 +388,11 @@ class AHApi:
 
     async def bonus_folder(self, start: str, end: str) -> list[dict[str, Any]]:
         """All bonus promotions valid in this period, each with its product ids."""
-        data = await self.graphql(BONUS_FOLDER_QUERY, {"start": start, "end": end})
+        data = await self.public_graphql(BONUS_FOLDER_QUERY, {"start": start, "end": end})
         return [parse_promotion(p) for p in data.get("bonusPromotions") or [] if p.get("promotionType") in FOLDER_TYPES]
 
     async def bonus_product_images(self, promotion_id: str, start: str, end: str) -> dict[int, str]:
-        data = await self.graphql(BONUS_PRODUCTS_QUERY, {"id": str(promotion_id), "start": start, "end": end})
+        data = await self.public_graphql(BONUS_PRODUCTS_QUERY, {"id": str(promotion_id), "start": start, "end": end})
         result: dict[int, str] = {}
         for promo in data.get("bonusPromotions") or []:
             for product in promo.get("products") or []:

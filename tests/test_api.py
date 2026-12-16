@@ -152,3 +152,24 @@ def test_parse_promotion() -> None:
     assert full["products"][0] == {"id": 1, "title": "A", "brand": "B", "unit": "1 st", "price": 1.5, "was": 2.0}
     assert full["products"][1]["was"] is None  # same price: no struck-through price
     assert parse_promotion({"id": 1, "promotionLabels": []})["label"] == "Bonus"
+
+
+async def test_bonus_folder_uses_anonymous_session(hass: HomeAssistant, aioclient_mock: AiohttpClientMocker) -> None:
+    aioclient_mock.post(f"{BASE}/mobile-auth/v1/auth/token/anonymous", json={"access_token": "anon", "expires_in": 3600})
+    aioclient_mock.get(f"{BASE}/mobile-services/bonuspage/v3/metadata",
+                       json={"periods": [{"bonusStartDate": "2026-12-14", "bonusEndDate": "2026-12-20", "nextPeriodVisibleFrom": "2026-12-18"}]})
+    # Part of the answer has an error: the data that came back is still used.
+    aioclient_mock.post(f"{BASE}/graphql", json={"data": {"bonusPromotions": [
+        {"id": 1, "title": "Alle AH Rauwkost", "promotionType": "NATIONAL", "periodStart": "2026-12-14", "periodEnd": "2026-12-20",
+         "productIds": [5], "promotionLabels": [{"topText": "2 voor", "bottomText": "4.00"}], "products": []},
+        {"id": 2, "title": "Etos", "promotionType": "ETOS", "periodStart": "2026-12-14", "periodEnd": "2026-12-20"}]},
+        "errors": [{"message": "Subgraph errors redacted"}]})
+    # The member login is broken: it must not matter for the folder.
+    api = AHApi(async_get_clientsession(hass), "NL", {"access_token": "member", "refresh_token": "r", "expires_at": time.time() + 999})
+
+    assert await api.bonus_periods() == [{"start": "2026-12-14", "end": "2026-12-20", "next_visible": "2026-12-18"}]
+    promos = await api.bonus_folder("2026-12-14", "2026-12-20")
+    assert [p["label"] for p in promos] == ["2 voor 4.00"]  # drugstore deals left out
+    auth = [call[3].get("Authorization") for call in aioclient_mock.mock_calls if call[1].path != "/mobile-auth/v1/auth/token/anonymous"]
+    assert auth == ["Bearer anon", "Bearer anon"]
+    assert sum(1 for call in aioclient_mock.mock_calls if call[1].path.endswith("/anonymous")) == 1  # session reused

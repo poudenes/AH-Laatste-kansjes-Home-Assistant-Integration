@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 DOMAIN = "ah_laatste_kans"
-VERSION = "0.1.29"
+VERSION = "0.1.30"
 
 CONF_COUNTRY = "country"
 CONF_TOKENS = "tokens"

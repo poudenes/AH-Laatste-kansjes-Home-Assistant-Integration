@@ -46,7 +46,7 @@
  *     group: default
  *     group: 15px            # product group headers (when grouping)
  */
-const CARD_VERSION = "0.1.29";
+const CARD_VERSION = "0.1.30";
 const ALL_STORES = "Alle winkels";  // first option of the select entity
 
 const esc = (s) =>
@@ -1524,7 +1524,7 @@ class AHBonusCard extends AHLaatsteKansCard {
       : "";
     list.innerHTML = promos.length
       ? `${early}<div class="store">${this._gridHtml(promos, (p) => this._itemHtml(p))}</div>`
-      : `<div class="empty">${note || (this._data.promotions.length ? "Niets dat past bij je filter." : "De bonusfolder is nog niet opgehaald; dat gebeurt bij de volgende update van de integratie.")}</div>`;
+      : `<div class="empty">${note || (this._data.promotions.length ? "Niets dat past bij je filter." : "De bonusfolder is nog niet opgehaald. De integratie probeert het bij elke update opnieuw; blijft dit staan, kijk dan in het logboek (zoek op Bonusfolder).")}</div>`;
     const week = this._weeks()[this._ui.week === "next" ? "next" : "now"][0];
     count.textContent = `${total} aanbieding${total === 1 ? "" : "en"}${week && this._ui.week !== "all" ? ` · ${dateText(week.start)} – ${dateText(week.end)}` : ""}`;
   }
