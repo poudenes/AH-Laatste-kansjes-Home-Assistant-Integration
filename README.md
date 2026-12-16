@@ -350,7 +350,9 @@ type: custom:ah-bonus-card
   extra discount.
 
 Filter bar: **search** (promotion, product or brand), **Groeperen**, **Week** (*Deze week* / *Volgende week* /
-*Beide weken*), **Prijs (€)** (lowest price of the promotion) and **Sorteren** (name, lowest price, ending first,
+*Beide weken*), **Korting** (the kind of deal: *1+1 gratis*, *2e gratis*, *2e halve prijs*, *25% korting*,
+*2 voor 4.00* …; the list is made from the deals of the chosen week, so it changes every week, with the number
+of promotions per deal; numbers first, then A–Z), **Prijs (€)** (lowest price of the promotion) and **Sorteren** (name, lowest price, ending first,
 most products, product group). Next week's folder comes online on Friday; before that it only has a few
 promotions.
 
@@ -361,6 +363,7 @@ week: now                 # now | next | all
 sort: name                # name | price | ending | count | category
 group_by_category: false
 group_order: [Vlees, Vis] # these groups first (see "All product groups")
+deal: "2e gratis"         # start with this deal chosen in "Korting" (exactly as the card shows it)
 min_price: 0.50
 max_price: 3
 view: tiles               # tiles | list

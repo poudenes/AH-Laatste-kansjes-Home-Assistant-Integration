@@ -47,7 +47,7 @@
  *     group: default
  *     group: 15px            # product group headers (when grouping)
  */
-const CARD_VERSION = "0.1.31";
+const CARD_VERSION = "0.1.32";
 const ALL_STORES = "Alle winkels";  // first option of the select entity
 
 const esc = (s) =>
@@ -1152,6 +1152,7 @@ class AHLaatsteKansCard extends HTMLElement {
  *   sort: name               # name | price | ending | count | category
  *   group_by_category: false # per product group; switch "Groeperen" in the card
  *   group_order: [Vlees, Vis] # these groups first, the rest after them
+ *   deal: "2e gratis"        # only this kind of deal; the list "Korting" in the card holds the deals of the week
  *   min_price: 0.50          # cheapest product of the promotion from ...
  *   max_price: 3             # ... up to and including (euro)
  *   view: tiles              # tiles | list
@@ -1181,6 +1182,7 @@ class AHBonusCard extends AHLaatsteKansCard {
       text: "",
       group: !!c.group_by_category,
       week: BONUS_WEEKS[c.week] ? c.week : "now",
+      deal: c.deal ? String(c.deal) : "",
       minPrice: price(c.min_price),
       maxPrice: price(c.max_price),
       sort: BONUS_SORTS[c.sort] ? c.sort : "name",
@@ -1207,6 +1209,7 @@ class AHBonusCard extends AHLaatsteKansCard {
       const ui = {};
       if (typeof saved.group === "boolean") ui.group = saved.group;
       if (BONUS_WEEKS[saved.week]) ui.week = saved.week;
+      if (typeof saved.deal === "string") ui.deal = saved.deal;
       if (BONUS_SORTS[saved.sort]) ui.sort = saved.sort;
       if (saved.view === "tiles" || saved.view === "list") ui.view = saved.view;
       for (const k of ["minPrice", "maxPrice"]) if (k in saved) ui[k] = price(saved[k]);
@@ -1218,9 +1221,9 @@ class AHBonusCard extends AHLaatsteKansCard {
 
   _uiChanged() {
     if (this._config.remember !== false) {
-      const { group, week, sort, minPrice, maxPrice, view } = this._ui;
+      const { group, week, deal, sort, minPrice, maxPrice, view } = this._ui;
       try {
-        localStorage.setItem(this._uiKey(), JSON.stringify({ group, week, sort, minPrice, maxPrice, view }));
+        localStorage.setItem(this._uiKey(), JSON.stringify({ group, week, deal, sort, minPrice, maxPrice, view }));
       } catch (err) {
         /* not remembered */
       }
@@ -1292,7 +1295,7 @@ class AHBonusCard extends AHLaatsteKansCard {
     root.innerHTML = `
       <style>${cardCss(c)}
         .sticker.bonus { background: #ff7900; transform: none; border-radius: 8px; max-width: calc(100% - 60px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-        .controls .row.bonus-row { grid-template-columns: minmax(0, 0.8fr) minmax(0, 1fr) minmax(0, 1.2fr) minmax(0, 1fr); }
+        .controls .row.bonus-row { grid-template-columns: minmax(0, 0.8fr) minmax(0, 1fr) minmax(0, 1.2fr) minmax(0, 1.2fr) minmax(0, 1fr); }
         @container (max-width: 700px) { .controls .row.bonus-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } }
         .chip.lab { background: #ff7900; color: #fff; }
         .chip.lk { background: #d32f2f; color: #fff; }
@@ -1342,6 +1345,8 @@ class AHBonusCard extends AHLaatsteKansCard {
               <span class="val"><span id="grpText">Uit</span><input id="grp" type="checkbox" class="switch"></span></label>
             <label class="field sel"><span class="lbl">Week</span>
               <select id="week">${Object.entries(BONUS_WEEKS).map(([k, l]) => `<option value="${k}">${l}</option>`).join("")}</select></label>
+            <label class="field sel"><span class="lbl">Korting</span>
+              <select id="deal"><option value="">Alle kortingen</option></select></label>
             <div class="field price"><span class="lbl">Prijs (€)</span>
               <span class="val"><input id="pmin" type="text" inputmode="decimal" placeholder="van" title="Goedkoopste product vanaf">tot<input id="pmax" type="text" inputmode="decimal" placeholder="tot" title="Goedkoopste product tot en met"></span></div>
             <label class="field sel"><span class="lbl">Sorteren</span>
@@ -1391,6 +1396,9 @@ class AHBonusCard extends AHLaatsteKansCard {
       const week = root.getElementById("week");
       week.value = this._ui.week;
       week.addEventListener("change", () => { this._ui.week = week.value; this._uiChanged(); });
+      const deal = root.getElementById("deal");
+      deal.addEventListener("change", () => { this._ui.deal = deal.value; this._uiChanged(); });
+      this._dealSig = null;
       const sort = root.getElementById("sort");
       sort.value = this._ui.sort;
       sort.addEventListener("change", () => { this._ui.sort = sort.value; this._uiChanged(); });
@@ -1455,12 +1463,35 @@ class AHBonusCard extends AHLaatsteKansCard {
     const { minPrice, maxPrice } = this._ui;
     const today = new Date().toISOString().slice(0, 10);
     const sort = BONUS_SORTS[this._ui.sort].fn;
-    return all
-      .filter((p) => p.end >= today && this._inWeek(p, this._ui.week))
+    const inWeek = all.filter((p) => p.end >= today && this._inWeek(p, this._ui.week));
+    this._fillDeals(inWeek);
+    const deal = this._ui.deal;
+    return inWeek
+      .filter((p) => !deal || (p.label || "Bonus") === deal)
       .filter((p) => minPrice === null || (p.price ?? -1) >= minPrice - 0.001)
       .filter((p) => maxPrice === null || (p.price ?? Infinity) <= maxPrice + 0.001)
       .filter((p) => !text || `${p.title} ${p.category || ""} ${(p.products || []).map((x) => `${x[1]} ${x[2]}`).join(" ")}`.toLowerCase().includes(text))
       .sort(this._ui.group ? ((byGroup) => (a, b) => byGroup(a, b) || sort(a, b))(groupCompare(this._config.group_order)) : sort);
+  }
+
+  // The list "Korting": the deals of the chosen week, numbers first (1-9, in number order), then A-Z.
+  _fillDeals(promos) {
+    const select = this._root && this._root.getElementById("deal");
+    if (!select) return;
+    const counts = new Map();
+    for (const p of promos) counts.set(p.label || "Bonus", (counts.get(p.label || "Bonus") || 0) + 1);
+    const chosen = this._ui.deal;
+    if (chosen && !counts.has(chosen)) counts.set(chosen, 0); // keep a remembered choice visible, with 0
+    const deals = [...counts.keys()].sort((a, b) => {
+      const da = /^\d/.test(a), db = /^\d/.test(b);
+      return da !== db ? (da ? -1 : 1) : a.localeCompare(b, "nl", { numeric: true, sensitivity: "base" });
+    });
+    const sig = JSON.stringify([...deals.map((d) => [d, counts.get(d)]), chosen]);
+    if (sig === this._dealSig) return;
+    this._dealSig = sig;
+    select.innerHTML = `<option value="">Alle kortingen</option>` +
+      deals.map((d) => `<option value="${esc(d)}">${esc(d)} (${counts.get(d)})</option>`).join("");
+    select.value = chosen;
   }
 
   _priceHtml(p) {
