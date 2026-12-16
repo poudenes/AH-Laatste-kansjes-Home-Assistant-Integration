@@ -133,3 +133,14 @@ def test_bonus_cycle() -> None:
     # In the bonus right now: the next one after it.
     now = bonus_cycle(periods + [p("2026-09-28", "2026-10-04")], date(2026, 9, 30))
     assert now["current"]["start"] == "2026-09-28" and now["next_start"] == "2026-10-26"
+
+
+def test_parse_promotion() -> None:
+    from custom_components.ah_laatste_kans.api import parse_promotion
+
+    p = parse_promotion({"id": 825464, "title": "Alle AH Roerbakgroenten", "category": "Groente", "storeOnly": True,
+                         "periodStart": "2026-12-14", "periodEnd": "2026-12-20", "productIds": [41080, "185765"],
+                         "promotionLabels": [{"topText": "2 voor", "centerText": None, "bottomText": "2.99"}]})
+    assert p == {"id": "825464", "title": "Alle AH Roerbakgroenten", "label": "2 voor 2.99", "category": "Groente",
+                 "start": "2026-12-14", "end": "2026-12-20", "store_only": True, "product_ids": [41080, 185765]}
+    assert parse_promotion({"id": 1, "promotionLabels": []})["label"] == "Bonus"

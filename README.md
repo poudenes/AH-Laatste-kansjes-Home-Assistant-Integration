@@ -33,6 +33,8 @@ watchlist turns up.
 - **Tiles or a list**, with a *Vega* / *Vegan* label and the Nutri-Score.
 - A **product overview** with the **bonus history** of the product and, once three bonus periods were seen,
   when the **next bonus** is expected.
+- The complete **bonus folder** is followed every week, including **next week's bonus** (AH publishes it on
+  Friday), with a sensor and an event when something from your watchlist is in it.
 - Several hubs (for example stores near home and near work) in one card.
 
 ## Installation
@@ -105,9 +107,10 @@ The entity IDs depend on the language Home Assistant had when you added the inte
 | `sensor.ah_<street>_<nr>_<city>_laatste_kans` (one per store, each its own device) | number of products | `items` (title, brand, price, old price, discount, stock, best-before date, picture, link, product group), `best_discount`, `categories`, address |
 | `sensor.ah_laatste_kans_laatste_kans_total` | total over all stores | `top`: the 10 best deals |
 | `sensor.ah_laatste_kans_laatste_kans_watchlist` | number of watchlist matches | `keywords`, `matches` |
+| `sensor.ah_laatste_kans_bonus_watchlist_next_week` | number of promotions in next week's bonus folder that match your watchlist | `keywords`, `next_week`, `this_week` (title, deal, product group, start, end, store only, keywords) |
 | `select.ah_laatste_kans_laatste_kans_store` | the store shown in the card | `options`: *Alle winkels* (all stores) + your stores |
 
-With Home Assistant in Dutch these end in `_totaal`, `_volglijst` and `_winkel`. A second hub gets `_2`, and so on.
+With Home Assistant in Dutch these end in `_totaal`, `_volglijst`, `_volglijst_bonus_volgende_week` and `_winkel`. A second hub gets `_2`, and so on.
 
 **Why one sensor per store and not one per product?** Laatste Kans products change every day. A sensor per
 product would keep appearing and disappearing and clutter your entity registry. One sensor per store has a stable
@@ -129,6 +132,18 @@ you saved the watchlist. After that they do not fire again, not even after a res
 | `store`, `store_id` | the store |
 | `image`, `url` | picture and link to the product on ah.nl / ah.be |
 | `watched`, `matched_keywords` | `true` and the keywords when it matches your watchlist |
+
+A second event, `ah_laatste_kans_bonus_match`, fires **once per promotion** when a watchlist keyword matches a
+promotion in **next week's** bonus folder. The keywords are compared with the promotion's title, for example
+*Alle Ben & Jerry's 465 ml*.
+
+| Field | Meaning |
+|---|---|
+| `title`, `label` | the promotion and its deal, for example *2e halve prijs* or *2 voor 3.99* |
+| `category` | product group |
+| `start`, `end` | first and last day of the bonus |
+| `store_only` | `true` when it is only in the store, not online |
+| `matched_keywords` | the keywords that matched |
 
 ## The card
 
@@ -279,14 +294,20 @@ ah.nl, the shopping list and sharing, and:
 - **How often it has a Laatste Kans sticker** in this store: *Zelden* (rarely), *Af en toe* (now and then),
   *Regelmatig* (regularly) or *Vaak* (often), counted over the last 30 days.
 - **Bonus right now**, with the deal (for example *2e halve prijs*) and the dates.
-- **Bonus cycle**: the integration notes every bonus period AH announces for the product. Until it has seen
+- **Coming up**: when the product is in next week's bonus folder, with the deal and the dates. A tile shows this
+  as a blue *Bonus ma 21-12* label.
+- **Bonus cycle**: the integration follows the complete bonus folder every week, plus every bonus period AH
+  announces for the product itself. Promotions that run longer than six weeks (such as *Feestfavoriet*) do not
+  count for the cycle. Until it has seen
   three, the overview shows the learning phase (*Leerfase ●●○*, with the last bonus). From then on it predicts
   when the next bonus starts, how often it comes back and whether that is regular.
 - The **bonus history** and AH's product description.
 
-The history starts when you install this version: AH does not share past bonuses, so the prediction gets
-better the longer it runs. A product stays followed for a year after its last Laatste Kans sticker, so later
-bonuses are noted too. The history is shared by every hub of the same country and survives a restart.
+The history starts when you install the integration: AH does not share past bonus folders, so the prediction
+gets better the longer it runs. Because the whole folder is followed (about 200 promotions and 3,000+ products a
+week), a product that gets its first Laatste Kans sticker may already have its bonus history. The folder is read
+every 6 hours and kept for 400 days. The history is shared by every hub of the same country and survives a
+restart.
 
 ### Cart button: on your shopping list
 
@@ -329,6 +350,23 @@ actions:
 
 Without the `watched: true` filter you get a notification for **every** new product. Fun for one store, but a lot.
 😄
+
+And a heads-up when something from your watchlist is in next week's bonus:
+
+```yaml
+alias: Bonus next week
+triggers:
+  - trigger: event
+    event_type: ah_laatste_kans_bonus_match
+actions:
+  - action: notify.mobile_app_your_phone
+    data:
+      title: "🏷️ Next week in the bonus: {{ trigger.event.data.label }}"
+      message: >-
+        {{ trigger.event.data.title }},
+        {{ as_datetime(trigger.event.data.start).strftime('%a %d %b') }} –
+        {{ as_datetime(trigger.event.data.end).strftime('%a %d %b') }}
+```
 
 ## Troubleshooting
 

@@ -23,6 +23,7 @@ from .const import (
     CONF_STORES,
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
+    EVENT_BONUS_MATCH,
     EVENT_NEW_BARGAIN,
     MIN_SCAN_INTERVAL,
 )
@@ -129,11 +130,14 @@ class AHCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         await self.tracker.async_update(self.api, data_stores)
         self._fire_new_bargain_events(data_stores)
+        bonus_watch = self.tracker.folder_matches(self.keywords, dt_util.now().date())
+        self._fire_bonus_events(bonus_watch)
 
         return {
             "stores": data_stores,
             "updated": dt_util.utcnow().isoformat(),
             "watch": self._watch_matches(data_stores),
+            "bonus_watch": bonus_watch,
         }
 
     def _fire_new_bargain_events(self, data_stores: dict[str, dict[str, Any]]) -> None:
@@ -180,7 +184,34 @@ class AHCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # Forget products that are gone, so the list on disk stays small
         # (but not those of a store that could not be fetched this time).
         failed = {sid for sid, s in data_stores.items() if s["error"]}
-        notified = {k for k in notified if k in keys or k.split("|", 1)[0] in failed}
+        notified = {k for k in notified if k in keys or k.split("|", 1)[0] in failed or k.startswith("bonus|")}
+        if notified != self._notified:
+            self._notified = notified
+            self._notified_store.async_delay_save(lambda: sorted(notified), 1)
+
+    def _fire_bonus_events(self, bonus_watch: dict[str, list[dict[str, Any]]]) -> None:
+        """Once per promotion: a watchlist keyword is in next week's bonus folder."""
+        notified = set(self._notified or ())
+        for seg in bonus_watch["next"]:
+            key = f"bonus|{seg['id']}"
+            if key in notified:
+                continue
+            notified.add(key)
+            self.hass.bus.async_fire(
+                EVENT_BONUS_MATCH,
+                {
+                    "title": seg["title"],
+                    "label": seg["label"],
+                    "category": seg["category"],
+                    "start": seg["start"],
+                    "end": seg["end"],
+                    "store_only": seg["store_only"],
+                    "matched_keywords": seg["keywords"],
+                },
+            )
+        # Forget promotions that are over (or no longer match), so the list stays small.
+        live = {f"bonus|{s['id']}" for lst in bonus_watch.values() for s in lst}
+        notified = {k for k in notified if not k.startswith("bonus|") or k in live}
         if notified != self._notified:
             self._notified = notified
             self._notified_store.async_delay_save(lambda: sorted(notified), 1)

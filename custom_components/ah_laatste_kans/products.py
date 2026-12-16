@@ -1,6 +1,8 @@
 """Product details and history, shared by every hub of a country.
 
 - details from AH (picture, vega/vegan, Nutri-Score, description), refreshed a few times a day;
+- the complete bonus folder of every week (this week and, from Friday, next week), so the bonus history
+  of every product is known, also of products that never had a Laatste Kans sticker before;
 - the bonus periods AH announced for the product, to learn its bonus cycle;
 - on which days the product had a Laatste Kans sticker, per store.
 
@@ -30,6 +32,10 @@ FOLLOW_DAYS = 365                   # keep following a product this long after i
 KANS_DAYS = 60                      # keep the sticker days this long
 BONUS_PERIODS_KEPT = 20
 PERIODS_FOR_CYCLE = 3               # bonus periods needed before the next one is predicted
+FOLDER_EVERY = timedelta(hours=6)   # how often the bonus folder is read
+FOLDER_RETRY = timedelta(hours=1)   # after a failure
+FOLDER_DAYS = 400                   # keep folder history this long
+CYCLE_MAX_DAYS = 42                 # longer promotions (e.g. a 'festive favourite' for weeks) say nothing about a cycle
 
 
 def _day(text: str | None) -> date | None:
@@ -95,12 +101,111 @@ class ProductTracker:
         self.country = country
         self._store: Store[dict[str, Any]] = Store(hass, 1, f"{DOMAIN}.products_{country.lower()}")
         self.products: dict[str, dict[str, Any]] | None = None
+        # Bonus folder: promotions by id, and per product the ids of its promotions.
+        self._folder_store: Store[dict[str, Any]] = Store(hass, 1, f"{DOMAIN}.bonus_folder_{country.lower()}")
+        self.folder: dict[str, Any] | None = None
+        self._folder_tried: datetime | None = None
         self._lock = asyncio.Lock()
 
     async def async_load(self) -> None:
         if self.products is None:
             data = await self._store.async_load() or {}
             self.products = data.get("products") or {}
+        if self.folder is None:
+            self.folder = await self._folder_store.async_load() or {}
+            self.folder.setdefault("segments", {})
+            self.folder.setdefault("products", {})
+
+    # ---- bonus folder ----
+
+    async def _update_folder(self, api: AHApi, now: datetime, today: date) -> None:
+        assert self.folder is not None
+        checked = self.folder.get("checked")
+        if checked and now - datetime.fromisoformat(checked) < FOLDER_EVERY:
+            return
+        if self._folder_tried and now - self._folder_tried < FOLDER_RETRY:
+            return
+        self._folder_tried = now
+        try:
+            periods = await api.bonus_periods()
+            weeks = {(p["start"], p["end"]) for p in periods}
+            for start, end in list(weeks):
+                # The week after it: AH shows it from Friday (before that only a few promotions).
+                nxt = _day(end) + timedelta(days=1)
+                weeks.add((nxt.isoformat(), (nxt + timedelta(days=6)).isoformat()))
+            promotions = []
+            for start, end in sorted(weeks):
+                promotions += await api.bonus_folder(start, end)
+        except AHError as err:  # the folder is a nice-to-have
+            _LOGGER.debug("Bonusfolder ophalen mislukt: %s", err)
+            return
+        segments, index = self.folder["segments"], self.folder["products"]
+        for promo in promotions:
+            if not promo["start"] or not promo["end"]:
+                continue
+            segments[promo["id"]] = {k: promo[k] for k in ("title", "label", "category", "start", "end", "store_only")}
+            for pid in promo["product_ids"]:
+                ids = index.setdefault(str(pid), [])
+                if promo["id"] not in ids:
+                    ids.append(promo["id"])
+        oldest = (today - timedelta(days=FOLDER_DAYS)).isoformat()
+        for sid in [sid for sid, seg in segments.items() if seg["end"] < oldest]:
+            del segments[sid]
+        for pid in list(index):
+            index[pid] = [sid for sid in index[pid] if sid in segments]
+            if not index[pid]:
+                del index[pid]
+        self.folder["checked"] = now.isoformat()
+        self.folder["weeks"] = sorted({w[0] for w in weeks} | set(self.folder.get("weeks") or []))[-60:]
+        self._folder_store.async_delay_save(lambda: self.folder, 10)
+
+    def _folder_segments(self, product_id: int | str) -> list[dict[str, Any]]:
+        folder = self.folder or {}
+        segments = folder.get("segments") or {}
+        return [
+            {"id": sid, **segments[sid]}
+            for sid in (folder.get("products") or {}).get(str(product_id), [])
+            if sid in segments
+        ]
+
+    def bonus_periods_of(self, product_id: int | str) -> list[dict[str, Any]]:
+        """Every bonus period known for a product: from the folder and from the product itself."""
+        p = (self.products or {}).get(str(product_id)) or {}
+        periods = [dict(x) for x in p.get("bonus") or []]
+        for seg in self._folder_segments(product_id):
+            length = (_day(seg["end"]) - _day(seg["start"])).days + 1
+            if length <= CYCLE_MAX_DAYS:
+                periods.append({"start": seg["start"], "end": seg["end"], "label": seg["label"]})
+        return periods
+
+    def bonus_status(self, product_id: int | str, today: date) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+        """(bonus right now, next announced bonus) of a product."""
+        p = (self.products or {}).get(str(product_id)) or {}
+        segs = self._folder_segments(product_id)
+        current = next((s for s in segs if _day(s["start"]) <= today <= _day(s["end"])), None) or p.get("bonus_now")
+        upcoming = sorted((s for s in segs if _day(s["start"]) > today), key=lambda s: s["start"])
+        return current, (upcoming[0] if upcoming else None)
+
+    def folder_matches(self, keywords: list[str], today: date) -> dict[str, list[dict[str, Any]]]:
+        """Promotions of this week and of next week whose title matches a watchlist keyword."""
+        result: dict[str, list[dict[str, Any]]] = {"now": [], "next": []}
+        words = [k.lower() for k in keywords if k.strip()]
+        if not words:
+            return result
+        for sid, seg in ((self.folder or {}).get("segments") or {}).items():
+            start, end = _day(seg["start"]), _day(seg["end"])
+            if end < today:
+                continue
+            hits = [k for k in words if k in seg["title"].lower()]
+            if hits:
+                result["next" if start > today else "now"].append({"id": sid, **seg, "keywords": hits})
+        for lst in result.values():
+            lst.sort(key=lambda s: (s["start"], s["title"]))
+        return result
+
+    @property
+    def folder_weeks(self) -> list[str]:
+        return list((self.folder or {}).get("weeks") or [])
 
     def _save(self) -> None:
         self._store.async_delay_save(lambda: {"products": self.products}, 10)
@@ -125,6 +230,7 @@ class ProductTracker:
                     if today.isoformat() not in days:
                         days.append(today.isoformat())
             self._prune(today)
+            await self._update_folder(api, now, today)
             due = [
                 int(pid) for pid, p in self.products.items()
                 if not p.get("checked") or now - datetime.fromisoformat(p["checked"]) >= DETAILS_EVERY
@@ -181,12 +287,13 @@ class ProductTracker:
         """The small extras that go on every item of a store sensor."""
         p = (self.products or {}).get(str(product_id)) or {}
         d = p.get("details") or {}
-        bonus = p.get("bonus_now")
+        bonus, upcoming = self.bonus_status(product_id, dt_util.now().date())
         return {
             "image": d.get("image"),
             "diet": d.get("diet"),
             "nutri": d.get("nutri"),
             "bonus": bonus.get("label") if bonus else None,
+            "bonus_next": upcoming["start"] if upcoming and not bonus else None,
         }
 
     def describe(self, product_id: int, store_id: str | None = None) -> dict[str, Any] | None:
@@ -199,12 +306,15 @@ class ProductTracker:
         kans = p.get("kans") or {}
         all_days = sorted({d for days in kans.values() for d in days})
         store_days = sorted(kans.get(str(store_id), [])) if store_id else all_days
+        current, upcoming = self.bonus_status(product_id, today)
         return {
             "product_id": product_id,
             "title": p.get("title"),
             "details": p.get("details") or {},
-            "bonus_now": p.get("bonus_now"),
-            "bonus": bonus_cycle(p.get("bonus") or [], today),
+            "bonus_now": current,
+            "bonus_next": upcoming,
+            "bonus": bonus_cycle(self.bonus_periods_of(product_id), today),
+            "folder_since": (self.folder_weeks or [None])[0],
             "first_seen": p.get("first_seen"),
             "checked": p.get("checked"),
             "kans_30d": len([d for d in store_days if d >= since]),

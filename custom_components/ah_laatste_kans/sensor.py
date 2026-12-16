@@ -24,7 +24,7 @@ async def async_setup_entry(
     coordinator = entry.runtime_data
     stores: dict[str, dict[str, str]] = entry.options.get(CONF_STORES, {})
     entities: list[SensorEntity] = [AHStoreSensor(coordinator, store) for store in stores.values()]
-    entities += [AHTotalSensor(coordinator), AHWatchlistSensor(coordinator)]
+    entities += [AHTotalSensor(coordinator), AHWatchlistSensor(coordinator), AHBonusWatchSensor(coordinator)]
     async_add_entities(entities)
 
 
@@ -143,6 +143,33 @@ class AHTotalSensor(AHHubSensor):
             "stores": len(stores),
             "updated": (self.coordinator.data or {}).get("updated"),
             "top": everything[:10],
+        }
+
+
+class AHBonusWatchSensor(AHHubSensor):
+    """Watchlist keywords in next week's bonus folder (state), and in this week's (attribute)."""
+
+    _attr_translation_key = "volglijst_bonus"
+    _attr_icon = "mdi:tag-heart-outline"
+    _unrecorded_attributes = frozenset({"next_week", "this_week"})
+
+    def __init__(self, coordinator: AHCoordinator) -> None:
+        super().__init__(coordinator, "volglijst_bonus")
+
+    @property
+    def _watch(self) -> dict[str, list[dict[str, Any]]]:
+        return (self.coordinator.data or {}).get("bonus_watch") or {"now": [], "next": []}
+
+    @property
+    def native_value(self) -> int:
+        return len(self._watch["next"])
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        return {
+            "keywords": parse_keywords(self.coordinator.config_entry.options.get(CONF_KEYWORDS)),
+            "next_week": self._watch["next"],
+            "this_week": self._watch["now"],
         }
 
 

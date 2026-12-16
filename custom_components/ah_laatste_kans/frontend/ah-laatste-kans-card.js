@@ -45,7 +45,7 @@
  *     group: default
  *     group: 15px            # product group headers (when grouping)
  */
-const CARD_VERSION = "0.1.27";
+const CARD_VERSION = "0.1.28";
 const ALL_STORES = "Alle winkels";  // first option of the select entity
 
 const esc = (s) =>
@@ -541,6 +541,7 @@ class AHLaatsteKansCard extends HTMLElement {
           position: absolute; right: 4px; bottom: 4px; padding: 1px 6px; border-radius: 6px; font-size: 0.7em; font-weight: 800;
           color: #fff; background: #ff7900; text-transform: uppercase;
         }
+        .bonus-tag.next { background: #0a7fd8; text-transform: none; }
         .nutri {
           display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; border-radius: 50%;
           color: #fff; font-weight: 800; font-size: 0.8em; flex: none;
@@ -930,6 +931,12 @@ class AHLaatsteKansCard extends HTMLElement {
     if (now) {
       html += `<div class="box green"><b class="h">🏷️ Nu in de bonus: ${esc(now.label)}</b> ${now.end ? `Van ${period(now)}.` : "Vast voordeel, zonder einddatum."}</div>`;
     }
+    const next = info.bonus_next;
+    if (next) {
+      const left = dayDiff(next.start);
+      html += `<div class="box blue"><b class="h">📣 Binnenkort in de bonus: ${esc(next.label)}</b>
+        Van ${period(next)}${left > 0 ? ` (over ${left} dag${left === 1 ? "" : "en"})` : ""} · ${esc(next.title)}${next.store_only ? " · alleen in de winkel" : ""}.</div>`;
+    }
     if (b.status === "predicted") {
       const weeks = Math.round(b.every_days / 7);
       const left = dayDiff(b.next_start);
@@ -942,12 +949,12 @@ class AHLaatsteKansCard extends HTMLElement {
       const last = b.last || (b.periods || []).slice(-1)[0];
       const rest = b.needed - seen;
       html += `<div class="box"><b class="h">🔬 Leerfase · <span class="dots">[${dots}]</span> ${seen} van ${b.needed} bonusperiodes</b>
-        ${last ? `Laatste bonus was van ${period(last)}. ` : `Nog geen bonus gezien${info.first_seen ? ` sinds ${dateText(info.first_seen, { day: "numeric", month: "long" })}` : ""}. `}
+        ${last ? `Laatste bonus was van ${period(last)}. ` : `Nog geen bonus gezien${(info.folder_since || info.first_seen) ? ` sinds ${dateText(info.folder_since || info.first_seen, { day: "numeric", month: "long" })}` : ""}. `}
         Na nog ${rest} bonusperiode${rest === 1 ? "" : "s"} kan de herhalingscyclus voorspeld worden.</div>`;
     }
     const hist = (b.periods || []).slice().reverse().slice(0, 6);
     if (hist.length) {
-      html += `<div class="muted">Bonusgeschiedenis:<ul class="hist">${hist.map((p) => `<li>${period(p)} · ${esc(p.label || "Bonus")}</li>`).join("")}</ul></div>`;
+      html += `<div class="muted">Bonusgeschiedenis${info.folder_since ? ` (bonusfolder gevolgd sinds ${dateText(info.folder_since, { day: "numeric", month: "long", year: "numeric" })})` : ""}:<ul class="hist">${hist.map((p) => `<li>${period(p)} · ${esc(p.label || "Bonus")}</li>`).join("")}</ul></div>`;
     }
     return html;
   }
@@ -975,7 +982,7 @@ class AHLaatsteKansCard extends HTMLElement {
     this._shown.push(i);
     const n = this._shown.length - 1;
     const img = this._config.show_images
-      ? `<button class="img" data-p="${n}" title="Productoverzicht">${i.image ? `<img loading="lazy" src="${esc(i.image)}" alt="">` : `<span class="ph">🛒</span>`}${dietHtml(i.diet)}${i.bonus ? `<span class="bonus-tag" title="${esc(i.bonus)}">Bonus</span>` : ""}</button>`
+      ? `<button class="img" data-p="${n}" title="Productoverzicht">${i.image ? `<img loading="lazy" src="${esc(i.image)}" alt="">` : `<span class="ph">🛒</span>`}${dietHtml(i.diet)}${i.bonus ? `<span class="bonus-tag" title="${esc(i.bonus)}">Bonus</span>` : i.bonus_next ? `<span class="bonus-tag next" title="Komt in de bonus">Bonus ${esc(dateText(i.bonus_next, { weekday: "short", day: "numeric", month: "numeric" }))}</span>` : ""}</button>`
       : "";
     const tag = i.url ? "a" : "div";
     const href = i.url ? ` href="${esc(i.url)}" target="_blank" rel="noreferrer" title="Bekijk bij AH"` : "";

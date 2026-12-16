@@ -48,6 +48,17 @@ DETAILS = {
 }
 
 
+def promo(pid: str, title: str, label: str, start: str, end: str, ids: list[int]) -> dict[str, Any]:
+    return {"id": pid, "title": title, "label": label, "category": "Vis", "start": start, "end": end,
+            "store_only": False, "product_ids": ids}
+
+
+FOLDER = {
+    "2026-11-02": [promo("p1", "Campina yoghurt", "2e halve prijs", "2026-11-02", "2026-11-08", [1])],
+    "2026-11-09": [promo("p2", "Alle AH Zalmfilet", "25% korting", "2026-11-09", "2026-11-15", [2, 77])],
+}
+
+
 def tokens() -> dict[str, Any]:
     return {"access_token": "acc", "refresh_token": "ref", "member_id": "42", "expires_at": 9999999999}
 
@@ -62,6 +73,8 @@ def mock_api():
         patch(f"{API}.search_stores", AsyncMock(return_value=STORES)),
         patch(f"{API}.bargains", bargains),
         patch(f"{API}.product_details", AsyncMock(return_value=DETAILS)),
+        patch(f"{API}.bonus_periods", AsyncMock(return_value=[{"start": "2026-11-02", "end": "2026-11-08", "next_visible": "2026-11-06"}])),
+        patch(f"{API}.bonus_folder", AsyncMock(side_effect=lambda start, end: [dict(p) for p in FOLDER.get(start, [])])),
         patch(f"{API}.tokens", tokens()),
     ):
         yield
@@ -487,3 +500,53 @@ async def test_product_details_on_items_and_websocket(hass: HomeAssistant, mock_
     await client.send_json({"id": 2, "type": "ah_laatste_kans/product", "product_id": 999})
     msg = await client.receive_json()
     assert not msg["success"] and msg["error"]["code"] == "not_found"
+
+
+async def test_bonus_folder_next_week(hass: HomeAssistant, mock_api, hass_ws_client) -> None:
+    events = async_capture_events(hass, "ah_laatste_kans_bonus_match")
+    entry = make_entry(keywords="zalm, kaas")
+    entry.add_to_hass(hass)
+    with patch("custom_components.ah_laatste_kans.products.dt_util.now", return_value=dt_util.as_local(dt_util.parse_datetime("2026-11-05T12:00:00+01:00"))):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        # Next week's folder has salmon: sensor and one event.
+        state = hass.states.get("sensor.ah_laatste_kans_bonus_watchlist_next_week")
+        assert state.state == "1"
+        assert state.attributes["next_week"][0]["label"] == "25% korting"
+        assert len(events) == 1 and events[0].data["matched_keywords"] == ["zalm"] and events[0].data["start"] == "2026-11-09"
+
+        attrs = hass.states.get("sensor.ah_vondellaan_200_utrecht_laatste_kans").attributes
+        salmon = next(i for i in attrs["items"] if i["product_id"] == 2)
+        assert salmon["bonus"] is None and salmon["bonus_next"] == "2026-11-09"
+
+        client = await hass_ws_client(hass)
+        await client.send_json({"id": 1, "type": "ah_laatste_kans/product", "product_id": 2, "store_id": "1868"})
+        info = (await client.receive_json())["result"]
+        assert info["bonus_next"]["label"] == "25% korting" and info["folder_since"] == "2026-11-02"
+
+        # A next update does not report the same promotion again.
+        await entry.runtime_data.async_refresh()
+        await hass.async_block_till_done()
+    assert len(events) == 1
+
+
+def test_folder_periods_feed_the_cycle(hass: HomeAssistant) -> None:
+    from datetime import date
+    from custom_components.ah_laatste_kans.products import ProductTracker, bonus_cycle
+
+    t = ProductTracker(hass, "NL")
+    t.products = {"5": {"bonus": [{"start": "2026-08-31", "end": "2026-09-06", "label": "Bonus"}]}}
+    t.folder = {
+        "segments": {
+            "a": {"title": "X", "label": "2e gratis", "category": None, "start": "2026-07-06", "end": "2026-07-12", "store_only": False},
+            "b": {"title": "X", "label": "1+1", "category": None, "start": "2026-08-03", "end": "2026-08-09", "store_only": False},
+            "long": {"title": "Kerst", "label": "Feestfavoriet", "category": None, "start": "2026-10-01", "end": "2026-12-27", "store_only": False},
+        },
+        "products": {"5": ["a", "b", "long"]},
+    }
+    periods = t.bonus_periods_of(5)
+    assert len(periods) == 3  # the 12-week promotion does not count for the cycle
+    c = bonus_cycle(periods, date(2026, 9, 10))
+    assert c["status"] == "predicted" and c["next_start"] == "2026-09-28"
+    now, nxt = t.bonus_status(5, date(2026, 11, 1))
+    assert now["label"] == "Feestfavoriet" and nxt is None

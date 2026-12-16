@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 DOMAIN = "ah_laatste_kans"
-VERSION = "0.1.27"
+VERSION = "0.1.28"
 
 CONF_COUNTRY = "country"
 CONF_TOKENS = "tokens"
@@ -22,6 +22,8 @@ MIN_SCAN_INTERVAL = 15
 
 # Fired for every Laatste Kans product that was not there at the previous update.
 EVENT_NEW_BARGAIN = f"{DOMAIN}_new_bargain"
+# Fired once when a watchlist keyword matches a promotion in next week's bonus folder.
+EVENT_BONUS_MATCH = f"{DOMAIN}_bonus_match"
 
 CARD_URL = f"/{DOMAIN}/ah-laatste-kans-card.js"
 

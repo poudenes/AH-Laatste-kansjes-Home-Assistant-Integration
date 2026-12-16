@@ -45,6 +45,18 @@ query BargainItems($storeId: String!) {
 }
 """
 
+# The bonus folder of a period: every promotion with its products.
+BONUS_FOLDER_QUERY = """
+query BonusFolder($start: String, $end: String) {
+  bonusPromotions(input: {periodStart: $start, periodEnd: $end}) {
+    id title category storeOnly promotionType periodStart periodEnd productIds
+    promotionLabels { topText centerText bottomText }
+  }
+}
+"""
+# Promotions that are a real bonus (not drugstore/wine shop deals or free delivery).
+FOLDER_TYPES = {"NATIONAL", "AHONLINE"}
+
 
 class AHError(Exception):
     """General API error."""
@@ -319,6 +331,20 @@ class AHApi:
         items.sort(key=lambda i: (-i["discount"], i["title"]))
         return items
 
+    async def bonus_periods(self) -> list[dict[str, str | None]]:
+        """The current bonus week(s), and from when the next week can be seen."""
+        data = await self._request("GET", "/mobile-services/bonuspage/v3/metadata")
+        return [
+            {"start": p.get("bonusStartDate"), "end": p.get("bonusEndDate"), "next_visible": p.get("nextPeriodVisibleFrom")}
+            for p in (data or {}).get("periods") or []
+            if p.get("bonusStartDate") and p.get("bonusEndDate")
+        ]
+
+    async def bonus_folder(self, start: str, end: str) -> list[dict[str, Any]]:
+        """All bonus promotions valid in this period, each with its product ids."""
+        data = await self.graphql(BONUS_FOLDER_QUERY, {"start": start, "end": end})
+        return [parse_promotion(p) for p in data.get("bonusPromotions") or [] if p.get("promotionType") in FOLDER_TYPES]
+
     async def product_details(self, ids: list[int]) -> dict[int, dict[str, Any]]:
         """Picture, vega/vegan, Nutri-Score, description and current bonus per product id (30 ids per call)."""
         result: dict[int, dict[str, Any]] = {}
@@ -339,6 +365,21 @@ def _plain(html: str | None) -> str:
     text = re.sub(r"<[^>]+>", " ", text).replace("||", "\n• ")
     lines = [re.sub(r"\s+", " ", line).strip() for line in text.split("\n")]
     return "\n".join(line for line in lines if line and line != "•")[:600]
+
+
+def parse_promotion(raw: dict[str, Any]) -> dict[str, Any]:
+    labels = raw.get("promotionLabels") or [{}]
+    parts = [labels[0].get(k) for k in ("topText", "centerText", "bottomText")]
+    return {
+        "id": str(raw.get("id")),
+        "title": raw.get("title") or "",
+        "label": " ".join(str(x) for x in parts if x) or "Bonus",
+        "category": raw.get("category"),
+        "start": (raw.get("periodStart") or "")[:10],
+        "end": (raw.get("periodEnd") or "")[:10],
+        "store_only": bool(raw.get("storeOnly")),
+        "product_ids": [int(i) for i in raw.get("productIds") or [] if _num(i)],
+    }
 
 
 def parse_details(product: dict[str, Any]) -> dict[str, Any]:
