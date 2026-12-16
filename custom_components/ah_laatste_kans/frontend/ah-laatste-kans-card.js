@@ -47,7 +47,7 @@
  *     group: default
  *     group: 15px            # product group headers (when grouping)
  */
-const CARD_VERSION = "0.1.34";
+const CARD_VERSION = "0.1.35";
 const ALL_STORES = "Alle winkels";  // first option of the select entity
 
 const esc = (s) =>
@@ -1343,6 +1343,9 @@ class AHBonusCard extends AHLaatsteKansCard {
         }
         .ov .plist { display: flex; flex-direction: column; }
         .ov .prow { display: grid; grid-template-columns: 44px minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 6px 0; border-top: 1px solid var(--divider-color); color: inherit; text-decoration: none; }
+        .ov .prow.has-cart { grid-template-columns: 34px 44px minmax(0, 1fr) auto; }
+        .ov .prow .plink { display: contents; color: inherit; text-decoration: none; }
+        .ov .prow .pcart { position: static; width: 34px; height: 34px; border-radius: 50%; --mdc-icon-size: 19px; }
         .ov .prow:hover .pt { text-decoration: underline; }
         .ov .prow .pic { width: 44px; height: 44px; border-radius: 8px; }
         .ov .prow .pt { font-weight: 600; font-size: 0.95em; }
@@ -1391,6 +1394,8 @@ class AHBonusCard extends AHLaatsteKansCard {
       if (ev.target === ov || ev.target.closest(".x")) ov.close();
       const cart = ev.target.closest(".ov-cart");
       if (cart) this._toggleCart(cart, true);
+      const pcart = ev.target.closest(".pcart");
+      if (pcart) this._toggleCartItem(pcart, this._ovProducts[Number(pcart.dataset.k)]);
       const share = ev.target.closest(".ov-share");
       if (share) this._share(this._ovItem);
     });
@@ -1440,6 +1445,7 @@ class AHBonusCard extends AHLaatsteKansCard {
 
   _cartDescription(i) {
     return [
+      i.unit ? [i.brand, i.unit].filter(Boolean).join(" · ") : "",
       `${i.count > 1 ? `${i.count} producten, vanaf ` : ""}${euro(i.price)}`,
       i.category,
       this._when(i).text,
@@ -1641,6 +1647,11 @@ class AHBonusCard extends AHLaatsteKansCard {
     const webshop = (this._data && this._data.webshop) || "https://www.ah.nl";
     const products = (p.products || []).slice().sort((a, b) => (a[4] ?? 999) - (b[4] ?? 999));
     const lk = this._lkCount(p);
+    // One product of the promotion as its own item for the shopping list: "Bonus (2e gratis) AH Halfvolle melk".
+    this._ovProducts = products.map(([id, title, brand, unit, now]) => ({
+      id, title, brand, unit, price: now ?? null, count: 1, label: p.label, category: p.category,
+      start: p.start, end: p.end, store_only: p.store_only, _todo: todo,
+    }));
     ov.innerHTML = `<div class="ov-in">
       <button class="x" title="Sluiten" aria-label="Sluiten">×</button>
       <div class="top">
@@ -1661,14 +1672,19 @@ class AHBonusCard extends AHLaatsteKansCard {
         <button class="btn ov-share"><ha-icon icon="mdi:share-variant"></ha-icon>Deel</button>
       </div>
       ${lk ? `<div class="box"><b class="h">🔥 Extra korting</b> ${lk} van deze producten ${lk === 1 ? "heeft" : "hebben"} nu ook een Laatste Kans-sticker in je winkel: de bonus komt bovenop de stickerkorting.</div>` : ""}
-      <div class="plist">${products.map((x) => {
+      <div class="plist">${products.map((x, k) => {
         const [id, title, brand, unit, now, was] = x;
         const img = this._ovImages[String(id)];
-        return `<a class="prow" href="${esc(webshop)}/producten/product/wi${esc(id)}" target="_blank" rel="noreferrer">
+        const cart = todo && this._config.cart !== false;
+        const done = cart && this._isOnList(this._ovProducts[k], todo);
+        return `<div class="prow${cart ? " has-cart" : ""}">
+          ${cart ? `<button class="cart pcart${done ? " done" : ""}" data-k="${k}" title="${done ? "Staat op je lijst (tik om weg te halen)" : "Op de boodschappenlijst"}"><ha-icon icon="mdi:cart-${done ? "check" : "plus"}"></ha-icon></button>` : ""}
+          <a class="plink" href="${esc(webshop)}/producten/product/wi${esc(id)}" target="_blank" rel="noreferrer">
           <span class="pic">${img ? `<img loading="lazy" src="${esc(img)}" alt="">` : ""}</span>
           <span><div class="pt">${esc(title)}${this._lk && this._lk.has(id) ? ` <span class="chip lk">Laatste Kans</span>` : ""}</div><div class="muted">${esc([brand, unit].filter(Boolean).join(" · "))}</div></span>
           <span class="pp">${was ? `<span class="was">${euro(was)}</span> ` : ""}<span class="now">${euro(now)}</span></span>
-        </a>`;
+          </a>
+        </div>`;
       }).join("")}</div>
     </div>`;
   }

@@ -342,7 +342,8 @@ type: custom:ah-bonus-card
 
 - **Tiles or a list**, like the Laatste Kans card. Every promotion shows its deal (*2 voor 2.99*, *25% korting*,
   *Feestfavoriet*), the product group, the number of products, the lowest price ("vanaf"), and until when it runs.
-- **Picture**: the promotion with **all its products** and their prices; tap a product to open it at AH.
+- **Picture**: the promotion with **all its products** and their prices; tap a product to open it at AH, or its
+  cart button to put just that product on your shopping list (`Bonus (2e gratis) AH Halfvolle melk`).
 - **Text**: opens the promotion at AH.
 - **Cart button**: puts `Bonus (2 voor 2.99) Alle Bonduelle …` on your shopping list (the same list as the
   Laatste Kans card), with the dates in the description.
