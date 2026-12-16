@@ -353,7 +353,7 @@ Filter bar: **search** (promotion, product or brand), **Groeperen**, **Week** (*
 *Beide weken*), **Korting** (the kind of deal: *1+1 gratis*, *2e gratis*, *2e halve prijs*, *25% korting*,
 *2 voor …* …; the list is made from the deals of the chosen week, so it changes every week, with the number
 of promotions per deal; numbers first, then A–Z. Deals that only differ in price are one choice: *2 voor 3.99* and
-*2 voor 4.00* are both *2 voor …*, *voor 1.49* is *Voor …*), **Prijs (€)** (lowest price of the promotion) and **Sorteren** (name, lowest price, ending first,
+*2 voor 4.00* are both *2 voor …*, *voor 1.49* is *Voor …*, *€1.50 korting* is *€ korting*), **Prijs (€)** (lowest price of the promotion) and **Sorteren** (name, lowest price, ending first,
 most products, product group). Next week's folder comes online on Friday; before that it only has a few
 promotions.
 

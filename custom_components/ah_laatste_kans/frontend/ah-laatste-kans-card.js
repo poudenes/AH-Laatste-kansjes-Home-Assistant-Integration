@@ -47,7 +47,7 @@
  *     group: default
  *     group: 15px            # product group headers (when grouping)
  */
-const CARD_VERSION = "0.1.33";
+const CARD_VERSION = "0.1.34";
 const ALL_STORES = "Alle winkels";  // first option of the select entity
 
 const esc = (s) =>
@@ -1171,7 +1171,8 @@ const BONUS_SORTS = {
 };
 /*
  * The kind of deal, for the list "Korting": a price is left out, so "2 voor 3.99" and "2 voor 4.00" are both
- * "2 voor …", "voor 1.49" is "Voor …", "per 100 gram 0.99" is "Per 100 gram …". Percentages and euro discounts stay.
+ * "2 voor …", "voor 1.49" is "Voor …", "per 100 gram 0.99" is "Per 100 gram …", "€1.50 korting" is "€ korting".
+ * Percentages stay apart.
  */
 function dealKind(label) {
   const l = String(label || "Bonus").trim().replace(/\s*(…|\.\.\.)$/, " 0"); // "2 voor" or "2 voor …" in YAML
@@ -1181,6 +1182,7 @@ function dealKind(label) {
   if ((m = l.match(new RegExp(`^(\\d+ stuks) ${price}$`, "i")))) return `${m[1]} …`;
   if ((m = l.match(new RegExp(`^(per .+?) ${price}$`, "i")))) return `${m[1][0].toUpperCase()}${m[1].slice(1)} …`;
   if (new RegExp(`^voor ${price}$`, "i").test(l)) return "Voor …";
+  if (new RegExp(`^€ ?${price} korting$`, "i").test(l) || /^€ ?(korting)?$/i.test(l)) return "€ korting";
   if ((m = l.match(/^(\d+ voor|voor|\d+ stuks|per .+)$/i))) return dealKind(`${m[1]} 0`); // YAML without a price
   return l.replace(/ 0$/, "");
 }
