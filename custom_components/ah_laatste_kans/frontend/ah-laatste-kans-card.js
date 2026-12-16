@@ -47,7 +47,7 @@
  *     group: default
  *     group: 15px            # product group headers (when grouping)
  */
-const CARD_VERSION = "0.1.32";
+const CARD_VERSION = "0.1.33";
 const ALL_STORES = "Alle winkels";  // first option of the select entity
 
 const esc = (s) =>
@@ -1169,6 +1169,21 @@ const BONUS_SORTS = {
   count: { label: "Meeste producten", fn: (a, b) => b.count - a.count },
   category: { label: "Productgroep", fn: (a, b) => category(a).localeCompare(category(b), "nl") || a.title.localeCompare(b.title, "nl") },
 };
+/*
+ * The kind of deal, for the list "Korting": a price is left out, so "2 voor 3.99" and "2 voor 4.00" are both
+ * "2 voor …", "voor 1.49" is "Voor …", "per 100 gram 0.99" is "Per 100 gram …". Percentages and euro discounts stay.
+ */
+function dealKind(label) {
+  const l = String(label || "Bonus").trim().replace(/\s*(…|\.\.\.)$/, " 0"); // "2 voor" or "2 voor …" in YAML
+  const price = "\\d+(?:[.,]\\d{1,2})?";
+  let m;
+  if ((m = l.match(new RegExp(`^(\\d+) voor ${price}$`, "i")))) return `${m[1]} voor …`;
+  if ((m = l.match(new RegExp(`^(\\d+ stuks) ${price}$`, "i")))) return `${m[1]} …`;
+  if ((m = l.match(new RegExp(`^(per .+?) ${price}$`, "i")))) return `${m[1][0].toUpperCase()}${m[1].slice(1)} …`;
+  if (new RegExp(`^voor ${price}$`, "i").test(l)) return "Voor …";
+  if ((m = l.match(/^(\d+ voor|voor|\d+ stuks|per .+)$/i))) return dealKind(`${m[1]} 0`); // YAML without a price
+  return l.replace(/ 0$/, "");
+}
 const BONUS_WEEKS = { now: "Deze week", next: "Volgende week", all: "Beide weken" };
 
 class AHBonusCard extends AHLaatsteKansCard {
@@ -1182,7 +1197,7 @@ class AHBonusCard extends AHLaatsteKansCard {
       text: "",
       group: !!c.group_by_category,
       week: BONUS_WEEKS[c.week] ? c.week : "now",
-      deal: c.deal ? String(c.deal) : "",
+      deal: c.deal ? dealKind(c.deal) : "",
       minPrice: price(c.min_price),
       maxPrice: price(c.max_price),
       sort: BONUS_SORTS[c.sort] ? c.sort : "name",
@@ -1209,7 +1224,7 @@ class AHBonusCard extends AHLaatsteKansCard {
       const ui = {};
       if (typeof saved.group === "boolean") ui.group = saved.group;
       if (BONUS_WEEKS[saved.week]) ui.week = saved.week;
-      if (typeof saved.deal === "string") ui.deal = saved.deal;
+      if (typeof saved.deal === "string") ui.deal = saved.deal && dealKind(saved.deal);
       if (BONUS_SORTS[saved.sort]) ui.sort = saved.sort;
       if (saved.view === "tiles" || saved.view === "list") ui.view = saved.view;
       for (const k of ["minPrice", "maxPrice"]) if (k in saved) ui[k] = price(saved[k]);
@@ -1467,7 +1482,7 @@ class AHBonusCard extends AHLaatsteKansCard {
     this._fillDeals(inWeek);
     const deal = this._ui.deal;
     return inWeek
-      .filter((p) => !deal || (p.label || "Bonus") === deal)
+      .filter((p) => !deal || dealKind(p.label) === deal)
       .filter((p) => minPrice === null || (p.price ?? -1) >= minPrice - 0.001)
       .filter((p) => maxPrice === null || (p.price ?? Infinity) <= maxPrice + 0.001)
       .filter((p) => !text || `${p.title} ${p.category || ""} ${(p.products || []).map((x) => `${x[1]} ${x[2]}`).join(" ")}`.toLowerCase().includes(text))
@@ -1479,7 +1494,7 @@ class AHBonusCard extends AHLaatsteKansCard {
     const select = this._root && this._root.getElementById("deal");
     if (!select) return;
     const counts = new Map();
-    for (const p of promos) counts.set(p.label || "Bonus", (counts.get(p.label || "Bonus") || 0) + 1);
+    for (const p of promos) counts.set(dealKind(p.label), (counts.get(dealKind(p.label)) || 0) + 1);
     const chosen = this._ui.deal;
     if (chosen && !counts.has(chosen)) counts.set(chosen, 0); // keep a remembered choice visible, with 0
     const deals = [...counts.keys()].sort((a, b) => {
