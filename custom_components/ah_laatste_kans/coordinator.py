@@ -15,7 +15,9 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 from homeassistant.util import dt as dt_util
 
 from .api import AHApi, AHAuthError, AHConnectionError, AHError, store_label
+from .products import get_tracker
 from .const import (
+    CONF_COUNTRY,
     CONF_KEYWORDS,
     CONF_SCAN_INTERVAL,
     CONF_STORES,
@@ -65,7 +67,8 @@ class AHCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.api = api
         # Options as they were at setup: a change means "reload", a token update does not.
         self.options_snapshot = dict(entry.options)
-        self._images: dict[int, str] = {}
+        # Product details and history, shared with the other hubs of this country.
+        self.tracker = get_tracker(hass, entry.data.get(CONF_COUNTRY, "NL"))
         self._seen: set[str] | None = None
         # Watchlist matches that already fired an event; kept on disk so a restart does not notify again.
         self._notified_store: Store[list[str]] = Store(hass, 1, notified_store_key(entry.entry_id))
@@ -124,7 +127,7 @@ class AHCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             else:
                 data_stores[store_id] = {"items": items or [], "error": None}
 
-        await self._add_images(data_stores)
+        await self.tracker.async_update(self.api, data_stores)
         self._fire_new_bargain_events(data_stores)
 
         return {
@@ -132,18 +135,6 @@ class AHCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             "updated": dt_util.utcnow().isoformat(),
             "watch": self._watch_matches(data_stores),
         }
-
-    async def _add_images(self, data_stores: dict[str, dict[str, Any]]) -> None:
-        ids = {i["product_id"] for s in data_stores.values() for i in s["items"] if i["product_id"]}
-        missing = [pid for pid in ids if pid not in self._images]
-        if missing:
-            try:
-                self._images.update(await self.api.product_images(missing))
-            except AHError as err:  # pictures are a nice-to-have
-                _LOGGER.debug("Plaatjes ophalen mislukt: %s", err)
-        for store in data_stores.values():
-            for item in store["items"]:
-                item["image"] = self._images.get(item["product_id"])
 
     def _fire_new_bargain_events(self, data_stores: dict[str, dict[str, Any]]) -> None:
         """Fire an event for every new product, and once for every watchlist match.

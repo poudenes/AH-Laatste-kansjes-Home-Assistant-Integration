@@ -41,6 +41,13 @@ BARGAINS = {
 }
 
 
+DETAILS = {
+    1: {"image": "https://img/1.png", "diet": "vega", "nutri": "C", "category": "Zuivel", "subcategory": "Yoghurt",
+        "price": 1.95, "description": "• Romig",
+        "bonus": {"start": "2026-11-02", "end": "2026-11-08", "label": "2e halve prijs", "infinite": False}},
+}
+
+
 def tokens() -> dict[str, Any]:
     return {"access_token": "acc", "refresh_token": "ref", "member_id": "42", "expires_at": 9999999999}
 
@@ -54,7 +61,7 @@ def mock_api():
         patch(f"{API}.exchange_code", AsyncMock(return_value=tokens())),
         patch(f"{API}.search_stores", AsyncMock(return_value=STORES)),
         patch(f"{API}.bargains", bargains),
-        patch(f"{API}.product_images", AsyncMock(return_value={1: "https://img/1.png"})),
+        patch(f"{API}.product_details", AsyncMock(return_value=DETAILS)),
         patch(f"{API}.tokens", tokens()),
     ):
         yield
@@ -453,3 +460,30 @@ async def test_logging_in_again_fixes_every_hub(hass: HomeAssistant, mock_api) -
     assert first.data["tokens"]["refresh_token"] == "ref" == second.data["tokens"]["refresh_token"]
     assert first.state is ConfigEntryState.LOADED and second.state is ConfigEntryState.LOADED
     assert not [f for f in hass.config_entries.flow.async_progress() if f["context"]["source"] == config_entries.SOURCE_REAUTH]
+
+
+# ---------- product details, bonus history and cycle ----------
+
+async def test_product_details_on_items_and_websocket(hass: HomeAssistant, mock_api, hass_ws_client) -> None:
+    entry = make_entry()
+    entry.add_to_hass(hass)
+    with patch("custom_components.ah_laatste_kans.products.dt_util.now", return_value=dt_util.as_local(dt_util.parse_datetime("2026-11-05T12:00:00+01:00"))):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        attrs = hass.states.get("sensor.ah_vondellaan_200_utrecht_laatste_kans").attributes
+        first = next(i for i in attrs["items"] if i["product_id"] == 1)
+        assert first["diet"] == "vega" and first["nutri"] == "C" and first["bonus"] == "2e halve prijs"
+
+        client = await hass_ws_client(hass)
+        await client.send_json({"id": 1, "type": "ah_laatste_kans/product", "product_id": 1, "store_id": "1868"})
+        msg = await client.receive_json()
+    assert msg["success"], msg
+    info = msg["result"]
+    assert info["details"]["description"] == "• Romig"
+    assert info["bonus"]["status"] == "learning" and info["bonus"]["count"] == 1
+    assert info["bonus"]["current"]["label"] == "2e halve prijs"
+    assert info["kans_30d"] == 1
+
+    await client.send_json({"id": 2, "type": "ah_laatste_kans/product", "product_id": 999})
+    msg = await client.receive_json()
+    assert not msg["success"] and msg["error"]["code"] == "not_found"

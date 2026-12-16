@@ -23,6 +23,9 @@
  *                            # (wins over columns)
  *   image_size: 160          # height of the pictures (px); default 96, or growing with columns
  *   show_images: true
+ *   view: tiles              # tiles | list; also a switch in the card (remembered)
+ *   # Tap the picture (or in the list the small picture) for the product overview with bonus history;
+ *   # tap the text to open the product at AH; the cart button puts it on your shopping list.
  *   show_controls: true      # search box, Groeperen, discount, price from/to and sort in the card
  *   remember: true           # keep the choices in the bar after a refresh (per card, per device)
  *   cart: true               # cart button: adds "Koopjes (40%) product" to the todo list chosen (tap again: removes it)
@@ -42,7 +45,7 @@
  *     group: default
  *     group: 15px            # product group headers (when grouping)
  */
-const CARD_VERSION = "0.1.26";
+const CARD_VERSION = "0.1.27";
 const ALL_STORES = "Alle winkels";  // first option of the select entity
 
 const esc = (s) =>
@@ -218,6 +221,25 @@ function saving(i) {
   return Math.max(0, (i.was || 0) - (i.price || 0));
 }
 
+// Vega / vegan label as AH shows it.
+function dietHtml(diet, cls = "") {
+  if (!diet) return "";
+  return `<span class="diet ${cls}" title="${diet === "vegan" ? "Veganistisch" : "Vegetarisch"}"><ha-icon icon="mdi:leaf"></ha-icon>${diet === "vegan" ? "Vegan" : "Vega"}</span>`;
+}
+const NUTRI_COLORS = { A: "#038141", B: "#85bb2f", C: "#fecb02", D: "#ee8100", E: "#e63e11" };
+const nutriHtml = (n) =>
+  n && NUTRI_COLORS[n] ? `<span class="nutri" style="background:${NUTRI_COLORS[n]}" title="Nutri-Score ${n}">${n}</span>` : "";
+const dateText = (iso, opts = { day: "numeric", month: "short" }) =>
+  iso ? new Date(iso + "T00:00:00").toLocaleDateString("nl-NL", opts) : "";
+const dayDiff = (iso) => daysLeft(iso);
+// How often a product had a Laatste Kans sticker in the last 30 days.
+function kansRate(n) {
+  if (n <= 2) return ["Zelden te vinden", "Ligt er af en toe; wachten is riskant."];
+  if (n <= 7) return ["Af en toe", "Komt geregeld terug, maar niet elke week."];
+  if (n <= 15) return ["Regelmatig", "Grote kans dat hij snel weer ligt."];
+  return ["Vaak te vinden", "Ligt bijna altijd; geen haast nodig."];
+}
+
 class AHLaatsteKansCard extends HTMLElement {
   setConfig(config) {
     this._config = {
@@ -230,6 +252,7 @@ class AHLaatsteKansCard extends HTMLElement {
       show_images: true,
       show_controls: true,
       cart: true,
+      view: "tiles",
       ...(config || {}),
     };
     this._ui = {
@@ -244,12 +267,14 @@ class AHLaatsteKansCard extends HTMLElement {
       sort: SORTS[this._config.sort] ? this._config.sort : "discount",
       // `sort: group` was the old way to turn grouping on.
       group: !!this._config.group_by_category || this._config.sort === "group",
+      view: this._config.view === "list" ? "list" : "tiles",
     };
     // What you chose in the card (Groeperen, discount, price, sort) survives a refresh, per card and per device.
     Object.assign(this._ui, this._loadUi());
     this._built = false;
     this._sig = null;
     this._cart = [];          // products behind the cart buttons, by index
+    this._shown = [];         // products behind the pictures (product overview), by index
     this._onList = new Map(); // todo entity -> names of open items on that list (button is ticked)
     this._listsSig = null;
   }
@@ -270,6 +295,7 @@ class AHLaatsteKansCard extends HTMLElement {
       if (SORTS[saved.sort]) ui.sort = saved.sort;
       for (const k of ["minPrice", "maxPrice"]) if (k in saved) ui[k] = price(saved[k]);
       if (typeof saved.expiry === "string") ui.expiry = expiryValue(saved.expiry);
+      if (saved.view === "tiles" || saved.view === "list") ui.view = saved.view;
       return ui;
     } catch (err) {
       return {};
@@ -278,9 +304,9 @@ class AHLaatsteKansCard extends HTMLElement {
 
   _uiChanged() {
     if (this._config.remember !== false) {
-      const { group, disc, sort, minPrice, maxPrice, expiry } = this._ui;
+      const { group, disc, sort, minPrice, maxPrice, expiry, view } = this._ui;
       try {
-        localStorage.setItem(this._uiKey(), JSON.stringify({ group, disc, sort, minPrice, maxPrice, expiry }));
+        localStorage.setItem(this._uiKey(), JSON.stringify({ group, disc, sort, minPrice, maxPrice, expiry, view }));
       } catch (err) {
         /* private mode or storage full: just do not remember */
       }
@@ -499,7 +525,110 @@ class AHLaatsteKansCard extends HTMLElement {
           border-radius: 12px; border: 1px solid var(--divider-color); background: var(--secondary-background-color);
           color: inherit; text-decoration: none; min-width: 0;
         }
-        .img { height: 96px; border-radius: 8px; background: #fff; display: flex; align-items: center; justify-content: center; overflow: hidden; }
+        .img {
+          position: relative; height: 96px; border-radius: 8px; background: #fff; display: flex; align-items: center; justify-content: center;
+          overflow: hidden; padding: 0; border: none; width: 100%; cursor: zoom-in; font: inherit;
+        }
+        .info { display: flex; flex-direction: column; gap: 4px; color: inherit; text-decoration: none; min-width: 0; }
+        a.info:hover .t { text-decoration: underline; }
+        .diet {
+          display: inline-flex; align-items: center; gap: 3px; padding: 1px 7px 1px 5px; border-radius: 6px; white-space: nowrap;
+          font-size: 0.75em; font-weight: 700; color: #2e9d48; border: 1px solid #2e9d48; background: rgba(46, 157, 72, 0.12);
+          --mdc-icon-size: 13px;
+        }
+        .img .diet { position: absolute; left: 4px; bottom: 4px; background: rgba(255, 255, 255, 0.92); }
+        .bonus-tag {
+          position: absolute; right: 4px; bottom: 4px; padding: 1px 6px; border-radius: 6px; font-size: 0.7em; font-weight: 800;
+          color: #fff; background: #ff7900; text-transform: uppercase;
+        }
+        .nutri {
+          display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; border-radius: 50%;
+          color: #fff; font-weight: 800; font-size: 0.8em; flex: none;
+        }
+        /* View switch next to the count */
+        .views { display: inline-flex; border: 1px solid var(--divider-color); border-radius: 10px; overflow: hidden; flex: none; }
+        .views button {
+          all: unset; cursor: pointer; padding: 6px 10px; color: var(--secondary-text-color); --mdc-icon-size: 20px; display: flex;
+        }
+        .views button.on { background: var(--primary-color); color: var(--text-primary-color, #fff); }
+        /* List view: one row per product */
+        .rows { display: flex; flex-direction: column; container-type: inline-size; }
+        .lrow.item {
+          display: grid; align-items: center; gap: 10px; padding: 8px 4px; border: none; border-radius: 0; background: none;
+          border-bottom: 1px solid var(--divider-color);
+          grid-template-columns: 40px 56px minmax(0, 2.4fr) minmax(0, 1.3fr) 56px minmax(0, 1fr) 30px minmax(0, 1.2fr) 40px;
+        }
+        .lrow .cart { position: static; width: 36px; height: 36px; border-radius: 50%; }
+        .lrow .cart-ph { width: 36px; }
+        .lrow .img { height: 56px; width: 56px; border-radius: 8px; }
+        .lrow .t { min-height: 0; -webkit-line-clamp: 2; }
+        .lrow .info { gap: 2px; }
+        .lrow .tags { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+        .chip { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 0.75em; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+        .chip.cat { background: rgba(127, 127, 127, 0.18); color: var(--primary-text-color); font-weight: 600; }
+        .chip.disc { background: #d32f2f; color: #fff; }
+        .chip.disc.mid { background: #f08a24; }
+        .chip.exp { background: #2e9d48; color: #fff; }
+        .chip.exp.soon { background: #f08a24; }
+        .chip.exp.urgent { background: #d32f2f; }
+        .lrow .prices { flex-wrap: wrap; gap: 4px 6px; }
+        .lrow .stock-n { font-weight: 700; text-align: center; }
+        @container (max-width: 760px) {
+          .lrow.item { grid-template-columns: 40px 56px minmax(0, 1fr) auto auto; }
+          .lrow .c-cat, .lrow .c-nutri, .lrow .c-stock { display: none; }
+          .lrow .c-exp { grid-column: 3 / -1; }
+        }
+        @container (max-width: 520px) {
+          .lrow.item {
+            grid-template-columns: 36px 56px auto minmax(0, 1fr); row-gap: 4px; column-gap: 10px;
+            grid-template-areas: "cart img info info" "cart img disc price" "cart img exp exp";
+          }
+          .lrow > .cart, .lrow > .cart-ph { grid-area: cart; }
+          .lrow > .img { grid-area: img; }
+          .lrow > .info { grid-area: info; }
+          .lrow > .c-disc { grid-area: disc; }
+          .lrow > .c-price { grid-area: price; flex-wrap: nowrap; white-space: nowrap; }
+          .lrow > .c-exp { grid-area: exp; grid-column: auto; }
+          .lrow .c-cat, .lrow .c-nutri, .lrow .c-stock { display: none; }
+        }
+        /* Product overview */
+        dialog.ov {
+          border: none; padding: 0; border-radius: 16px; width: min(520px, 94vw); max-height: 90vh; overflow: auto;
+          background: var(--card-background-color, var(--ha-card-background, #1c1c1c)); color: var(--primary-text-color);
+          box-shadow: 0 10px 40px rgba(0, 0, 0, 0.5);
+        }
+        dialog.ov::backdrop { background: rgba(0, 0, 0, 0.55); }
+        .ov .ov-in { padding: 18px; display: flex; flex-direction: column; gap: 14px; }
+        .ov .x { all: unset; position: absolute; top: 10px; right: 12px; cursor: pointer; font-size: 26px; line-height: 1; color: var(--secondary-text-color); padding: 4px; }
+        .ov .top { display: flex; gap: 14px; align-items: flex-start; padding-right: 24px; }
+        .ov .pic { width: 110px; height: 110px; flex: none; border-radius: 14px; background: #fff; display: flex; align-items: center; justify-content: center; overflow: hidden; }
+        .ov .pic img { max-width: 100%; max-height: 100%; object-fit: contain; }
+        .ov h2 { margin: 0; font-size: 1.3em; line-height: 1.2; }
+        .ov .sub { color: var(--secondary-text-color); margin-top: 2px; }
+        .ov .pline { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 6px; }
+        .ov .big { font-size: 1.7em; font-weight: 800; color: #2e9d48; }
+        .ov .pline .was { font-size: 1em; }
+        .ov .pct { border: 1px solid #2e9d48; color: #2e9d48; border-radius: 8px; padding: 1px 7px; font-weight: 800; }
+        .ov .lk { background: #d32f2f; color: #fff; border-radius: 8px; padding: 2px 8px; font-weight: 800; }
+        .ov .facts { display: flex; flex-wrap: wrap; gap: 4px 14px; color: var(--secondary-text-color); border-top: 1px solid var(--divider-color); border-bottom: 1px solid var(--divider-color); padding: 10px 0; }
+        .ov .facts .urgent { color: var(--error-color, #d32f2f); }
+        .ov .btns { display: flex; flex-wrap: wrap; gap: 8px; }
+        .ov .btn {
+          all: unset; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; padding: 8px 14px; border-radius: 10px;
+          border: 1px solid var(--primary-color); color: var(--primary-color); font-weight: 600; --mdc-icon-size: 18px;
+        }
+        .ov .btn.fill { background: #0a7fd8; border-color: #0a7fd8; color: #fff; }
+        .ov .btn.done { background: #2e9d48; border-color: #2e9d48; color: #fff; }
+        .ov .box { border-radius: 12px; padding: 10px 12px; border: 1px solid rgba(240, 138, 36, 0.55); background: rgba(240, 138, 36, 0.1); line-height: 1.4; }
+        .ov .box.blue { border-color: rgba(10, 127, 216, 0.55); background: rgba(10, 127, 216, 0.1); }
+        .ov .box.green { border-color: rgba(46, 157, 72, 0.6); background: rgba(46, 157, 72, 0.12); }
+        .ov .box b.h { color: #f08a24; }
+        .ov .box.blue b.h { color: #3ea0ff; }
+        .ov .box.green b.h { color: #2e9d48; }
+        .ov .dots { letter-spacing: 2px; }
+        .ov .hist { margin: 6px 0 0; padding-left: 18px; color: var(--secondary-text-color); font-size: 0.92em; }
+        .ov .desc { white-space: pre-line; color: var(--secondary-text-color); font-size: 0.92em; }
+        .ov .muted { font-size: 0.85em; }
         .img img { max-width: 100%; max-height: 100%; object-fit: contain; }
         .img .ph { font-size: 32px; opacity: 0.35; }
         .sticker {
@@ -531,7 +660,11 @@ class AHLaatsteKansCard extends HTMLElement {
         .empty { padding: 16px; color: var(--secondary-text-color); text-align: center; }
       </style>
       <ha-card>
-        <div class="head"><div class="title">${esc(c.title)}</div>${c.store_select ? `<label class="field sel store-field" id="storeField" hidden><span class="lbl">Winkel</span><select id="store"></select></label>` : ""}<div class="count" id="count"></div></div>
+        <div class="head"><div class="title">${esc(c.title)}</div>${c.store_select ? `<label class="field sel store-field" id="storeField" hidden><span class="lbl">Winkel</span><select id="store"></select></label>` : ""}<div class="count" id="count"></div>
+          <div class="views" role="group" aria-label="Weergave">
+            <button id="vTiles" title="Tegels"><ha-icon icon="mdi:view-grid-outline"></ha-icon></button>
+            <button id="vList" title="Lijst"><ha-icon icon="mdi:view-list"></ha-icon></button>
+          </div></div>
         ${
           c.show_controls
             ? `<div class="controls">
@@ -558,15 +691,39 @@ class AHLaatsteKansCard extends HTMLElement {
             : ""
         }
         <div id="list"></div>
-      </ha-card>`;
+      </ha-card>
+      <dialog class="ov" id="ov"></dialog>`;
     this._root = root;
     root.getElementById("list").addEventListener("click", (ev) => {
       const btn = ev.target.closest && ev.target.closest(".cart");
-      if (!btn) return;
-      ev.preventDefault();  // the tile is a link to ah.nl
-      ev.stopPropagation();
-      this._toggleCart(btn);
+      if (btn) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        this._toggleCart(btn);
+        return;
+      }
+      const pic = ev.target.closest && ev.target.closest(".img[data-p]");
+      if (pic) {
+        ev.preventDefault();
+        this._openOverview(this._shown[Number(pic.dataset.p)]);
+      }
     });
+    const ov = root.getElementById("ov");
+    ov.addEventListener("click", (ev) => {
+      if (ev.target === ov || ev.target.closest(".x")) ov.close();  // outside the box or ×
+      const cart = ev.target.closest(".ov-cart");
+      if (cart) this._toggleCart(cart, true);
+      const share = ev.target.closest(".ov-share");
+      if (share) this._share(this._ovItem);
+    });
+    const setView = (view) => {
+      this._ui.view = view;
+      root.getElementById("vTiles").classList.toggle("on", view === "tiles");
+      root.getElementById("vList").classList.toggle("on", view === "list");
+    };
+    setView(this._ui.view);
+    root.getElementById("vTiles").addEventListener("click", () => { setView("tiles"); this._uiChanged(); });
+    root.getElementById("vList").addEventListener("click", () => { setView("list"); this._uiChanged(); });
     const picker = root.getElementById("store");
     if (picker) {
       picker.addEventListener("change", () => this._choose(picker.value));
@@ -633,11 +790,23 @@ class AHLaatsteKansCard extends HTMLElement {
     btn.classList.toggle("done", done);
     btn.querySelector("ha-icon").setAttribute("icon", done ? "mdi:cart-check" : "mdi:cart-plus");
     btn.title = done ? "Staat op je lijst (tik om weg te halen)" : "Op de boodschappenlijst";
+    const text = btn.querySelector(".txt");
+    if (text) text.textContent = done ? "Op je lijst" : "Op boodschappenlijst";
   }
 
   // First tap: on the todo list. Tap again: off the list.
-  async _toggleCart(btn) {
+  async _toggleCart(btn, fromOverview = false) {
+    if (fromOverview) {
+      await this._toggleCartItem(btn, this._ovItem);
+      this._renderList();  // the tick on the tile follows
+      return;
+    }
     const entry = this._cart[Number(btn.dataset.i)];
+    if (entry) await this._toggleCartItem(btn, entry.item);
+  }
+
+  async _toggleCartItem(btn, item) {
+    const entry = item && item._todo && this._hass.states[item._todo] ? { item, todo: item._todo } : null;
     if (!entry || btn.disabled) return;
     const { item: i, todo } = entry;
     const name = this._listName(i);
@@ -679,27 +848,176 @@ class AHLaatsteKansCard extends HTMLElement {
     btn.disabled = false;
   }
 
+  // ---- product overview (tap on the picture) ----
+
+  async _openOverview(item) {
+    if (!item) return;
+    const ov = this._root.getElementById("ov");
+    this._ovItem = item;
+    this._renderOverview(item, null);
+    if (!ov.open) ov.showModal ? ov.showModal() : ov.setAttribute("open", "");
+    try {
+      const info = await this._hass.callWS({ type: "ah_laatste_kans/product", product_id: item.product_id, store_id: item._store_id });
+      if (this._ovItem === item) this._renderOverview(item, info);
+    } catch (err) {
+      if (this._ovItem === item) this._renderOverview(item, { error: err.message || String(err) });
+    }
+  }
+
+  _renderOverview(i, info) {
+    const ov = this._root.getElementById("ov");
+    const d = (info && info.details) || {};
+    const days = daysLeft(i.expires);
+    const exp = days === null ? "" : days < 0 ? "Verlopen" : days === 0 ? "Laatste kans - vandaag!" : days === 1 ? "Bijna verlopen - morgen" : `THT ${dateText(i.expires, { weekday: "long", day: "numeric", month: "long" })}`;
+    const st = this._entities().map((id) => this._hass.states[id]).find((s) => s && s.attributes.store_id === i._store_id);
+    const mins = st ? Math.round((Date.now() - new Date(st.last_updated)) / 60000) : null;
+    const updated = mins === null ? "" : mins < 1 ? "net bijgewerkt" : mins < 60 ? `${mins} min geleden bijgewerkt` : `${Math.round(mins / 60)} uur geleden bijgewerkt`;
+    const todo = i._todo && this._hass.states[i._todo] && this._config.cart ? i._todo : null;
+    const onList = todo && this._isOnList(i, todo);
+    const facts = [
+      exp && `<span class="${days !== null && days <= 0 ? "urgent" : ""}">⏳ ${esc(exp)}</span>`,
+      i.stock ? `<span>📦 ${esc(i.stock)} op voorraad</span>` : "",
+      i._store_name ? `<span>📍 ${esc(i._store_name)}</span>` : "",
+      updated && `<span>🔄 ${esc(updated)}</span>`,
+    ].filter(Boolean).join("");
+    const sub = [i.unit, category(i)].filter(Boolean).join(" · ");
+    let boxes = "";
+    if (!info) {
+      boxes = `<div class="muted">Bonus- en Laatste Kans-historie laden…</div>`;
+    } else if (info.error) {
+      boxes = `<div class="muted">Geen historie beschikbaar (${esc(info.error)}). Na de volgende update van de integratie wel.</div>`;
+    } else {
+      boxes = this._kansBox(info) + this._bonusBox(info);
+    }
+    ov.innerHTML = `<div class="ov-in">
+      <button class="x" title="Sluiten" aria-label="Sluiten">×</button>
+      <div class="top">
+        <div class="pic">${i.image ? `<img src="${esc(i.image)}" alt="">` : `<span class="ph">🛒</span>`}</div>
+        <div>
+          <h2>${esc(i.title)}</h2>
+          <div class="sub">${esc(sub)}</div>
+          <div class="pline"><span class="big">${euro(i.price)}</span>${i.was ? `<span class="was">${euro(i.was)}</span>` : ""}
+            <span class="pct">-${esc(i.discount)}%</span><span class="lk">Laatste kans</span></div>
+          <div class="pline">${dietHtml(i.diet || d.diet)}${nutriHtml(i.nutri || d.nutri)}${i.brand ? `<span class="muted">${esc(i.brand)}</span>` : ""}</div>
+        </div>
+      </div>
+      <div class="facts">${facts}</div>
+      <div class="btns">
+        ${i.url ? `<a class="btn" href="${esc(i.url)}" target="_blank" rel="noreferrer"><ha-icon icon="mdi:open-in-new"></ha-icon>Bekijk bij AH</a>` : ""}
+        ${todo ? `<button class="btn fill ov-cart${onList ? " done" : ""}"><ha-icon icon="mdi:cart-${onList ? "check" : "plus"}"></ha-icon><span class="txt">${onList ? "Op je lijst" : "Op boodschappenlijst"}</span></button>` : ""}
+        ${i.url ? `<button class="btn ov-share"><ha-icon icon="mdi:share-variant"></ha-icon>Deel</button>` : ""}
+      </div>
+      ${boxes}
+      ${d.description ? `<div class="desc">${esc(d.description)}</div>` : ""}
+    </div>`;
+  }
+
+  _kansBox(info) {
+    const n = info.kans_30d || 0;
+    const [head, text] = kansRate(n);
+    const since = info.first_seen && dayDiff(info.first_seen) > -29
+      ? ` Gemeten sinds ${dateText(info.first_seen, { day: "numeric", month: "long" })}, dus nog maar ${1 - dayDiff(info.first_seen)} dag${dayDiff(info.first_seen) === 0 ? "" : "en"}.`
+      : "";
+    const elsewhere = info.kans_stores > 1 ? ` In al je winkels samen: ${info.kans_30d_all} dag${info.kans_30d_all === 1 ? "" : "en"}.` : "";
+    return `<div class="box"><b class="h">⏱️ ${head} (${n}× in 30d)</b> Op ${n} dag${n === 1 ? "" : "en"} van de laatste 30 met een Laatste Kans-sticker in deze winkel. ${text}${elsewhere}${since}</div>`;
+  }
+
+  _bonusBox(info) {
+    const b = info.bonus || {};
+    const period = (p) => `${dateText(p.start)} t/m ${dateText(p.end)}`;
+    let html = "";
+    const now = info.bonus_now;
+    if (now) {
+      html += `<div class="box green"><b class="h">🏷️ Nu in de bonus: ${esc(now.label)}</b> ${now.end ? `Van ${period(now)}.` : "Vast voordeel, zonder einddatum."}</div>`;
+    }
+    if (b.status === "predicted") {
+      const weeks = Math.round(b.every_days / 7);
+      const left = dayDiff(b.next_start);
+      html += `<div class="box blue"><b class="h">📅 Volgende bonus verwacht: ${dateText(b.next_start, { weekday: "short", day: "numeric", month: "long" })} t/m ${dateText(b.next_end)}</b>
+        ${left > 0 ? `Over ${left} dag${left === 1 ? "" : "en"}. ` : ""}Komt ongeveer elke ${weeks >= 2 ? `${weeks} weken` : `${b.every_days} dagen`} terug
+        (${b.regular ? "regelmatig" : `onregelmatig: tussen ${b.min_days} en ${b.max_days} dagen`}), op basis van ${b.count} bonusperiodes.</div>`;
+    } else {
+      const seen = b.count || 0;
+      const dots = "●".repeat(Math.min(seen, b.needed)) + "○".repeat(Math.max(0, b.needed - seen));
+      const last = b.last || (b.periods || []).slice(-1)[0];
+      const rest = b.needed - seen;
+      html += `<div class="box"><b class="h">🔬 Leerfase · <span class="dots">[${dots}]</span> ${seen} van ${b.needed} bonusperiodes</b>
+        ${last ? `Laatste bonus was van ${period(last)}. ` : `Nog geen bonus gezien${info.first_seen ? ` sinds ${dateText(info.first_seen, { day: "numeric", month: "long" })}` : ""}. `}
+        Na nog ${rest} bonusperiode${rest === 1 ? "" : "s"} kan de herhalingscyclus voorspeld worden.</div>`;
+    }
+    const hist = (b.periods || []).slice().reverse().slice(0, 6);
+    if (hist.length) {
+      html += `<div class="muted">Bonusgeschiedenis:<ul class="hist">${hist.map((p) => `<li>${period(p)} · ${esc(p.label || "Bonus")}</li>`).join("")}</ul></div>`;
+    }
+    return html;
+  }
+
+  async _share(i) {
+    if (!i || !i.url) return;
+    const text = `${i.title}: ${euro(i.price)} (-${i.discount}%) bij ${i._store_name || "AH"}`;
+    try {
+      if (navigator.share) await navigator.share({ title: i.title, text, url: i.url });
+      else {
+        await navigator.clipboard.writeText(`${text}\n${i.url}`);
+        this._toast("Link gekopieerd");
+      }
+    } catch (err) {
+      /* cancelled */
+    }
+  }
+
   _toast(message) {
     this.dispatchEvent(new CustomEvent("hass-notification", { detail: { message }, bubbles: true, composed: true }));
   }
 
   _itemHtml(i, storeName) {
     const exp = expiryInfo(i.expires);
+    this._shown.push(i);
+    const n = this._shown.length - 1;
     const img = this._config.show_images
-      ? `<div class="img">${i.image ? `<img loading="lazy" src="${esc(i.image)}" alt="">` : `<span class="ph">🛒</span>`}</div>`
+      ? `<button class="img" data-p="${n}" title="Productoverzicht">${i.image ? `<img loading="lazy" src="${esc(i.image)}" alt="">` : `<span class="ph">🛒</span>`}${dietHtml(i.diet)}${i.bonus ? `<span class="bonus-tag" title="${esc(i.bonus)}">Bonus</span>` : ""}</button>`
       : "";
     const tag = i.url ? "a" : "div";
-    const href = i.url ? ` href="${esc(i.url)}" target="_blank" rel="noreferrer"` : "";
-    return `<${tag} class="item"${href} title="${esc(i.title)}${i.unit ? " · " + esc(i.unit) : ""}">
+    const href = i.url ? ` href="${esc(i.url)}" target="_blank" rel="noreferrer" title="Bekijk bij AH"` : "";
+    return `<div class="item">
       ${img}
       ${this._cartHtml(i)}
       <span class="sticker${i.discount >= 50 ? " hot" : ""}">-${esc(i.discount)}%</span>
-      <div class="t">${esc(i.title)}</div>
-      <div class="muted brand">${esc([i.brand, i.unit].filter(Boolean).join(" · "))}</div>
-      <div class="prices">${i.was ? `<span class="was">${euro(i.was)}</span>` : ""}<span class="now">${euro(i.price)}</span></div>
-      <div class="row"><span class="${exp.urgent ? "urgent" : ""}">${esc(exp.text)}</span>${i.stock ? `<span class="stock">×${esc(i.stock)}</span>` : ""}</div>
-      ${storeName ? `<div class="muted">${esc(storeName)}</div>` : ""}
-    </${tag}>`;
+      <${tag} class="info"${href}>
+        <div class="t">${esc(i.title)}</div>
+        <div class="muted brand">${esc([i.brand, i.unit].filter(Boolean).join(" · "))}</div>
+        ${!this._config.show_images && i.diet ? `<div>${dietHtml(i.diet)}</div>` : ""}
+        <div class="prices">${i.was ? `<span class="was">${euro(i.was)}</span>` : ""}<span class="now">${euro(i.price)}</span></div>
+        <div class="row"><span class="${exp.urgent ? "urgent" : ""}">${esc(exp.text)}</span>${i.stock ? `<span class="stock">×${esc(i.stock)}</span>` : ""}</div>
+        ${storeName ? `<div class="muted">${esc(storeName)}</div>` : ""}
+      </${tag}>
+    </div>`;
+  }
+
+  // List view: picture = overview, text = AH, cart in front.
+  _rowHtml(i, storeName) {
+    this._shown.push(i);
+    const n = this._shown.length - 1;
+    const days = daysLeft(i.expires);
+    const exp = days === null ? "" : days < 0 ? "Verlopen" : days === 0 ? "Laatste kans - vandaag!" : days === 1 ? "Bijna verlopen - morgen" : `Over ${days} dagen`;
+    const expCls = days === null ? "" : days <= 0 ? " urgent" : days === 1 ? " soon" : "";
+    const tag = i.url ? "a" : "div";
+    const href = i.url ? ` href="${esc(i.url)}" target="_blank" rel="noreferrer" title="Bekijk bij AH"` : "";
+    const cart = this._cartHtml(i) || `<span class="cart-ph"></span>`;
+    return `<div class="lrow item">
+      ${cart}
+      <button class="img" data-p="${n}" title="Productoverzicht">${i.image ? `<img loading="lazy" src="${esc(i.image)}" alt="">` : `<span class="ph">🛒</span>`}</button>
+      <${tag} class="info"${href}>
+        <div class="tags"><span class="t">${esc(i.title)}</span>${dietHtml(i.diet)}</div>
+        <div class="muted brand">${esc([i.brand, i.unit].filter(Boolean).join(" · "))}${storeName ? ` · ${esc(storeName)}` : ""}</div>
+      </${tag}>
+      <span class="c-cat"><span class="chip cat" title="${esc(category(i))}">${esc(category(i))}</span></span>
+      <span class="c-disc"><span class="chip disc${i.discount >= 50 ? "" : " mid"}">-${esc(i.discount)}%</span></span>
+      <span class="prices c-price">${i.was ? `<span class="was">${euro(i.was)}</span>` : ""}<span class="now">${euro(i.price)}</span></span>
+      <span class="c-nutri">${nutriHtml(i.nutri)}</span>
+      <span class="c-exp">${exp ? `<span class="chip exp${expCls}">${esc(exp)}</span>` : ""}</span>
+      <span class="c-stock stock-n" title="Op voorraad">${i.stock ? esc(i.stock) : ""}</span>
+    </div>`;
   }
 
   _cartHtml(i) {
@@ -713,7 +1031,9 @@ class AHLaatsteKansCard extends HTMLElement {
 
   // One grid, or when grouping a header and a grid per product group.
   _gridHtml(items, tile) {
-    if (!this._ui.group) return `<div class="grid">${items.map(tile).join("")}</div>`;
+    const wrap = this._ui.view === "list" ? "rows" : "grid";
+    if (this._ui.view === "list") tile = (i) => this._rowHtml(i, this._config.group_by_store ? null : i._store);
+    if (!this._ui.group) return `<div class="${wrap}">${items.map(tile).join("")}</div>`;
     const groups = new Map();
     for (const i of items) {
       const cat = category(i);
@@ -721,13 +1041,14 @@ class AHLaatsteKansCard extends HTMLElement {
       groups.get(cat).push(i);
     }
     return [...groups]
-      .map(([cat, list]) => `<div class="cat-h">${esc(cat)}<span class="muted">${list.length}</span></div><div class="grid">${list.map(tile).join("")}</div>`)
+      .map(([cat, list]) => `<div class="cat-h">${esc(cat)}<span class="muted">${list.length}</span></div><div class="${wrap}">${list.map(tile).join("")}</div>`)
       .join("");
   }
 
   _renderList() {
     if (!this._root || !this._hass) return;
     this._cart = [];
+    this._shown = [];
     const list = this._root.getElementById("list");
     this._renderStorePicker();
     const stores = this._shownStores();

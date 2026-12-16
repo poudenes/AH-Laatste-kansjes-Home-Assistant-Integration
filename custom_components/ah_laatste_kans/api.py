@@ -319,19 +319,49 @@ class AHApi:
         items.sort(key=lambda i: (-i["discount"], i["title"]))
         return items
 
-    async def product_images(self, ids: list[int]) -> dict[int, str]:
-        """Picture URL per product id (max 30 ids per call)."""
-        result: dict[int, str] = {}
+    async def product_details(self, ids: list[int]) -> dict[int, dict[str, Any]]:
+        """Picture, vega/vegan, Nutri-Score, description and current bonus per product id (30 ids per call)."""
+        result: dict[int, dict[str, Any]] = {}
         for start in range(0, len(ids), 30):
             chunk = ids[start : start + 30]
             params = [("ids", str(i)) for i in chunk] + [("sortOn", "INPUT_PRODUCT_IDS")]
             data = await self._request("GET", "/mobile-services/product/search/v2/products", params=params)
             for product in data or []:
                 pid = int(_num(product.get("webshopId")) or 0)
-                url = _best_image(product.get("images"))
-                if pid and url:
-                    result[pid] = url
+                if pid:
+                    result[pid] = parse_details(product)
         return result
+
+
+def _plain(html: str | None) -> str:
+    """AH's description HTML as plain text, '||' separated highlights on their own line."""
+    text = re.sub(r"<li>", "\n• ", html or "")
+    text = re.sub(r"<[^>]+>", " ", text).replace("||", "\n• ")
+    lines = [re.sub(r"\s+", " ", line).strip() for line in text.split("\n")]
+    return "\n".join(line for line in lines if line and line != "•")[:600]
+
+
+def parse_details(product: dict[str, Any]) -> dict[str, Any]:
+    icons = [str(i).lower() for i in product.get("propertyIcons") or []]
+    diet = "vegan" if "vegan" in icons else "vega" if "vega" in icons or "vegetarisch" in icons else None
+    bonus = None
+    start, end = (product.get("bonusStartDate") or "")[:10], (product.get("bonusEndDate") or "")[:10]
+    if product.get("isBonus") and start:
+        labels = product.get("discountLabels") or []
+        label = product.get("bonusMechanism") or (labels[0].get("defaultDescription") if labels else None) or "Bonus"
+        # 'Infinite' bonus (e.g. a permanent volume discount, end date 2999) is not a bonus week.
+        infinite = bool(product.get("isInfiniteBonus")) or end[:4] >= "2100" or not end
+        bonus = {"start": start, "end": None if infinite else end, "label": str(label), "infinite": infinite}
+    return {
+        "image": _best_image(product.get("images")),
+        "diet": diet,
+        "nutri": (product.get("nutriscore") or "").upper() or None,
+        "category": product.get("mainCategory"),
+        "subcategory": product.get("subCategory"),
+        "price": _num(product.get("priceBeforeBonus")),
+        "description": _plain(product.get("descriptionHighlights")),
+        "bonus": bonus,
+    }
 
 
 def days_left(expires: str) -> int | None:

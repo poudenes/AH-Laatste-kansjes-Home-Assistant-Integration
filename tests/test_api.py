@@ -96,3 +96,40 @@ async def test_refused_code(hass: HomeAssistant, aioclient_mock: AiohttpClientMo
     api = AHApi(async_get_clientsession(hass), "NL")
     with pytest.raises(AHAuthError):
         await api.exchange_code("old")
+
+
+def test_parse_details() -> None:
+    from custom_components.ah_laatste_kans.api import parse_details
+
+    d = parse_details({
+        "propertyIcons": ["goedkoopje", "vegan"], "nutriscore": "a",
+        "descriptionHighlights": "<p>Lekker</p><ul><li>Vers||Zonder suiker</li></ul>",
+        "isBonus": True, "bonusStartDate": "2026-12-14", "bonusEndDate": "2026-12-20", "bonusMechanism": "2e Halve Prijs",
+    })
+    assert d["diet"] == "vegan" and d["nutri"] == "A"
+    assert d["description"] == "Lekker\n• Vers\n• Zonder suiker"
+    assert d["bonus"] == {"start": "2026-12-14", "end": "2026-12-20", "label": "2e Halve Prijs", "infinite": False}
+    forever = parse_details({"propertyIcons": ["vega"], "isBonus": True, "bonusStartDate": "2026-12-16",
+                             "bonusEndDate": "2999-12-31", "discountLabels": [{"defaultDescription": "5% volume voordeel"}]})
+    assert forever["diet"] == "vega" and forever["bonus"]["end"] is None and forever["bonus"]["infinite"]
+    assert parse_details({})["bonus"] is None and parse_details({})["diet"] is None
+
+
+def test_bonus_cycle() -> None:
+    from datetime import date
+    from custom_components.ah_laatste_kans.products import bonus_cycle
+
+    p = lambda s, e: {"start": s, "end": e, "label": "Bonus"}
+    learning = bonus_cycle([p("2026-09-01", "2026-09-07"), p("2026-09-08", "2026-09-14")], date(2026, 10, 1))
+    assert learning["status"] == "learning" and learning["count"] == 1  # back-to-back weeks are one period
+    assert learning["last"]["end"] == "2026-09-14"
+
+    periods = [p("2026-07-06", "2026-07-12"), p("2026-08-03", "2026-08-09"), p("2026-08-31", "2026-09-06")]
+    c = bonus_cycle(periods, date(2026, 9, 10))
+    assert c["status"] == "predicted" and c["every_days"] == 28 and c["regular"]
+    assert (c["next_start"], c["next_end"]) == ("2026-09-28", "2026-10-04")
+    # Long after the last one: the predicted date rolls forward, never in the past.
+    assert bonus_cycle(periods, date(2026, 11, 1))["next_start"] == "2026-11-23"
+    # In the bonus right now: the next one after it.
+    now = bonus_cycle(periods + [p("2026-09-28", "2026-10-04")], date(2026, 9, 30))
+    assert now["current"]["start"] == "2026-09-28" and now["next_start"] == "2026-10-26"

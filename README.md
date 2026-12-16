@@ -30,6 +30,9 @@ watchlist turns up.
   and a store picker. It works on a phone, a tablet and a wide screen.
 - A **cart button** on every product that puts it on any Home Assistant to-do list as
   `Koopjes (40%) Product name`, and takes it off again with a second tap.
+- **Tiles or a list**, with a *Vega* / *Vegan* label and the Nutri-Score.
+- A **product overview** with the **bonus history** of the product and, once three bonus periods were seen,
+  when the **next bonus** is expected.
 - Several hubs (for example stores near home and near work) in one card.
 
 ## Installation
@@ -179,6 +182,7 @@ tile_width: 200           # minimum width of a product (px): as many per row as 
 image_size: 160           # height of the pictures (px), default 96
 # columns: 2              # or a fixed number per row (pictures grow with it); tile_width wins
 show_images: true
+view: tiles               # tiles | list (also a switch at the top of the card, remembered)
 show_controls: true       # the filter bar
 remember: true            # keep the choices in the filter bar after a refresh
 cart: true                # cart button on every product (see below)
@@ -255,6 +259,34 @@ With more than one hub (for example a second postcode), every hub has its own se
 `…_store_2`). The card merges them into one menu with the stores of all hubs. When you pick a store, the select of
 the other hubs goes to *Alle winkels*. To show only one hub in the menu, give its entity: `store_select: select.…`
 (or a list).
+
+### Tiles or list, and what a tap does
+
+Switch between **tiles** and a **list** with the two buttons next to the count (or `view: list`). The list shows
+one row per product: picture, name, product group, discount, price, Nutri-Score, best-before and stock.
+Products that AH marks as vegetarian or vegan get a green *Vega* or *Vegan* label; a product that is in the
+bonus right now gets a *Bonus* label.
+
+- **Picture**: opens the product overview.
+- **Text** (name, price, …): opens the product on ah.nl.
+- **Cart button**: on or off your shopping list (see below).
+
+### Product overview and bonus cycle
+
+The overview shows the product with its price, discount, best-before date, stock and Nutri-Score, buttons for
+ah.nl, the shopping list and sharing, and:
+
+- **How often it has a Laatste Kans sticker** in this store: *Zelden* (rarely), *Af en toe* (now and then),
+  *Regelmatig* (regularly) or *Vaak* (often), counted over the last 30 days.
+- **Bonus right now**, with the deal (for example *2e halve prijs*) and the dates.
+- **Bonus cycle**: the integration notes every bonus period AH announces for the product. Until it has seen
+  three, the overview shows the learning phase (*Leerfase ●●○*, with the last bonus). From then on it predicts
+  when the next bonus starts, how often it comes back and whether that is regular.
+- The **bonus history** and AH's product description.
+
+The history starts when you install this version: AH does not share past bonuses, so the prediction gets
+better the longer it runs. A product stays followed for a year after its last Laatste Kans sticker, so later
+bonuses are noted too. The history is shared by every hub of the same country and survives a restart.
 
 ### Cart button: on your shopping list
 

@@ -4,11 +4,15 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
+from typing import Any
 
+import voluptuous as vol
+
+from homeassistant.components import websocket_api
 from homeassistant.components.frontend import add_extra_js_url
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.const import Platform
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import config_validation as cv, device_registry as dr
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.typing import ConfigType
@@ -28,7 +32,27 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     card = Path(__file__).parent / "frontend" / "ah-laatste-kans-card.js"
     await hass.http.async_register_static_paths([StaticPathConfig(CARD_URL, str(card), False)])
     add_extra_js_url(hass, f"{CARD_URL}?v={VERSION}")
+    websocket_api.async_register_command(hass, ws_product)
     return True
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/product",
+        vol.Required("product_id"): vol.Coerce(int),
+        vol.Optional("store_id"): vol.Any(str, int, None),
+    }
+)
+@callback
+def ws_product(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    """Product overview for the card: details, bonus history and cycle, Laatste Kans frequency."""
+    store_id = msg.get("store_id")
+    for tracker in hass.data.get(DOMAIN, {}).get("trackers", {}).values():
+        info = tracker.describe(msg["product_id"], None if store_id is None else str(store_id))
+        if info is not None:
+            connection.send_result(msg["id"], info)
+            return
+    connection.send_error(msg["id"], "not_found", "Product niet gevonden")
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: AHConfigEntry) -> bool:
