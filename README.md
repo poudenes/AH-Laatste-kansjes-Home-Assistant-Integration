@@ -194,6 +194,7 @@ min_discount: 35          # start with: only 35% off or more
 #                        # until_day_after_tomorrow | after_today | after_tomorrow | min_3_days | min_4_days
 sort: discount            # discount | saving | price | expiry | name
 group_by_category: false  # start with grouping per product group on
+group_order: [Vlees, Vis]  # these groups first when grouping (see "Order of the groups")
 group_by_store: true      # false = one grid over all stores
 max_items: 12             # per store, 0 = all; ignored when grouping
 tile_width: 200           # minimum width of a product (px): as many per row as fit, on every screen
@@ -359,12 +360,40 @@ title: Bonus
 week: now                 # now | next | all
 sort: name                # name | price | ending | count | category
 group_by_category: false
+group_order: [Vlees, Vis] # these groups first (see "Order of the groups")
 min_price: 0.50
 max_price: 3
 view: tiles               # tiles | list
 max_items: 0              # 0 = all; ignored when grouping
 # columns, tile_width, image_size, show_images, show_controls, remember, cart, fonts, color: as above
 ```
+
+## Order of the groups
+
+When grouping (*Groeperen*), both cards sort the product groups A–Z. With `group_order` the groups you name come
+first, in your order, and all other groups follow A–Z:
+
+```yaml
+group_order:
+  - Vlees
+  - Vis
+  - Kaas
+```
+
+Upper/lower case does not matter, and a part of a name is enough: `vlees` also puts *Vleeswaren* at the top
+(name *Vleeswaren* in the list yourself to give it its own place).
+
+Both cards use Albert Heijn's own product groups:
+
+> AH Voordeelshop · Baby en kind · Bakkerij · Bier, wijn, aperitieven · Borrel, chips, snacks · Diepvries ·
+> Drogisterij · Extra online aanbiedingen · Frisdrank, sappen, water · Fruit, verse sappen · Glutenvrij ·
+> Groente, aardappelen · Huisdier · Huishouden · Kaas · Koek, snoep, chocolade · Koffie, thee ·
+> Koken, tafelen, vrije tijd · Maaltijden, salades · Ontbijtgranen, beleg · Pasta, rijst, wereldkeuken ·
+> Soepen, sauzen, kruiden, olie · Tussendoortjes · Vegetarisch, vegan en plantaardig · Vis · Vlees · Vleeswaren ·
+> Zuivel, eieren
+
+AH sometimes adds a seasonal group (for example *Kerst*); the attribute `categories` of a store sensor shows the
+groups of that store right now.
 
 ## Notification for a watchlist match
 

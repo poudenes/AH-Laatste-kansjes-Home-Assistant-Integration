@@ -17,6 +17,7 @@
  *   only_bonus: false        # only products that are also in the bonus (switch "Extra bonus" in the card)
  *   sort: discount           # discount | saving | price | expiry | name
  *   group_by_category: false # products per product group (like the AH app); checkbox "Groeperen" in the card
+ *   group_order: [Vlees, Vis, Kaas]   # these groups first when grouping, the rest after them (A-Z)
  *   group_by_store: true     # false = one grid over all stores
  *   max_items: 0             # per store (0 = all); ignored when grouping per product group
  *   columns: 0               # products per row, e.g. 1 or 2 (bigger pictures); 0 = as many as fit
@@ -46,7 +47,7 @@
  *     group: default
  *     group: 15px            # product group headers (when grouping)
  */
-const CARD_VERSION = "0.1.30";
+const CARD_VERSION = "0.1.31";
 const ALL_STORES = "Alle winkels";  // first option of the select entity
 
 const esc = (s) =>
@@ -115,6 +116,28 @@ const SORTS = {
   name: { label: "Naam", fn: (a, b) => String(a.title).localeCompare(String(b.title), "nl") },
 };
 const category = (i) => String(i.category || "Overig");
+/*
+ * Card option `group_order`: product groups that come first (in this order) when grouping; the rest follow
+ * alphabetically. A name may be a part: "vlees" also matches "Vleeswaren", unless that one is in the list itself.
+ */
+function groupCompare(order) {
+  const names = [].concat(order || []).map((n) => String(n).trim().toLowerCase()).filter(Boolean);
+  const cache = new Map();
+  const rank = (cat) => {
+    if (!cache.has(cat)) {
+      const c = cat.toLowerCase();
+      let r = names.indexOf(c);
+      if (r < 0) r = names.findIndex((n) => c.includes(n));
+      cache.set(cat, r < 0 ? Infinity : r);
+    }
+    return cache.get(cat);
+  };
+  return (a, b) => {
+    const ca = category(a), cb = category(b);
+    const ra = rank(ca), rb = rank(cb);
+    return ra !== rb ? (ra < rb ? -1 : 1) : ca.localeCompare(cb, "nl");
+  };
+}
 // Discounts AH uses on its stickers.
 const DISCOUNTS = [25, 35, 40, 50, 70, 90];
 // "1,40", "1.40", "€ 1,40" -> 1.4; empty or nonsense -> null.
@@ -796,7 +819,7 @@ class AHLaatsteKansCard extends HTMLElement {
       .filter((i) => !this._ui.bonus || !!i.bonus)
       .filter((i) => !text || `${i.title} ${i.brand}`.toLowerCase().includes(text))
       .sort(this._ui.group
-        ? (a, b) => category(a).localeCompare(category(b), "nl") || SORTS[this._ui.sort].fn(a, b)
+        ? ((byGroup) => (a, b) => byGroup(a, b) || SORTS[this._ui.sort].fn(a, b))(groupCompare(this._config.group_order))
         : SORTS[this._ui.sort].fn);
   }
 
@@ -1128,6 +1151,7 @@ class AHLaatsteKansCard extends HTMLElement {
  *   week: now                # now (this week) | next (next week, from Friday) | all
  *   sort: name               # name | price | ending | count | category
  *   group_by_category: false # per product group; switch "Groeperen" in the card
+ *   group_order: [Vlees, Vis] # these groups first, the rest after them
  *   min_price: 0.50          # cheapest product of the promotion from ...
  *   max_price: 3             # ... up to and including (euro)
  *   view: tiles              # tiles | list
@@ -1436,7 +1460,7 @@ class AHBonusCard extends AHLaatsteKansCard {
       .filter((p) => minPrice === null || (p.price ?? -1) >= minPrice - 0.001)
       .filter((p) => maxPrice === null || (p.price ?? Infinity) <= maxPrice + 0.001)
       .filter((p) => !text || `${p.title} ${p.category || ""} ${(p.products || []).map((x) => `${x[1]} ${x[2]}`).join(" ")}`.toLowerCase().includes(text))
-      .sort(this._ui.group ? (a, b) => category(a).localeCompare(category(b), "nl") || sort(a, b) : sort);
+      .sort(this._ui.group ? ((byGroup) => (a, b) => byGroup(a, b) || sort(a, b))(groupCompare(this._config.group_order)) : sort);
   }
 
   _priceHtml(p) {
