@@ -51,6 +51,16 @@ query BonusFolder($start: String, $end: String) {
   bonusPromotions(input: {periodStart: $start, periodEnd: $end}) {
     id title category storeOnly promotionType periodStart periodEnd productIds
     promotionLabels { topText centerText bottomText }
+    images { url width }
+    products { id title brand salesUnitSize price { now { amount } was { amount } } }
+  }
+}
+"""
+# Pictures of the products of one promotion (for the overview in the bonus card).
+BONUS_PRODUCTS_QUERY = """
+query BonusProducts($id: String, $start: String, $end: String) {
+  bonusPromotions(input: {id: $id, periodStart: $start, periodEnd: $end}) {
+    id products { id imagePack { small { url } } }
   }
 }
 """
@@ -345,6 +355,17 @@ class AHApi:
         data = await self.graphql(BONUS_FOLDER_QUERY, {"start": start, "end": end})
         return [parse_promotion(p) for p in data.get("bonusPromotions") or [] if p.get("promotionType") in FOLDER_TYPES]
 
+    async def bonus_product_images(self, promotion_id: str, start: str, end: str) -> dict[int, str]:
+        data = await self.graphql(BONUS_PRODUCTS_QUERY, {"id": str(promotion_id), "start": start, "end": end})
+        result: dict[int, str] = {}
+        for promo in data.get("bonusPromotions") or []:
+            for product in promo.get("products") or []:
+                pack = product.get("imagePack") or []
+                url = ((pack[0] if pack else {}).get("small") or {}).get("url")
+                if product.get("id") and url:
+                    result[int(product["id"])] = url
+        return result
+
     async def product_details(self, ids: list[int]) -> dict[int, dict[str, Any]]:
         """Picture, vega/vegan, Nutri-Score, description and current bonus per product id (30 ids per call)."""
         result: dict[int, dict[str, Any]] = {}
@@ -370,6 +391,17 @@ def _plain(html: str | None) -> str:
 def parse_promotion(raw: dict[str, Any]) -> dict[str, Any]:
     labels = raw.get("promotionLabels") or [{}]
     parts = [labels[0].get(k) for k in ("topText", "centerText", "bottomText")]
+    images = sorted((i for i in raw.get("images") or [] if i.get("url")), key=lambda i: i.get("width") or 0)
+    small = next((i["url"] for i in images if (i.get("width") or 0) >= 200), images[-1]["url"] if images else None)
+    products = []
+    for prod in raw.get("products") or []:
+        price = prod.get("price") or {}
+        now, was = _num((price.get("now") or {}).get("amount")), _num((price.get("was") or {}).get("amount"))
+        if prod.get("id"):
+            products.append({
+                "id": int(prod["id"]), "title": prod.get("title") or "", "brand": prod.get("brand") or "",
+                "unit": prod.get("salesUnitSize") or "", "price": now, "was": was if was and now and was > now else None,
+            })
     return {
         "id": str(raw.get("id")),
         "title": raw.get("title") or "",
@@ -379,6 +411,9 @@ def parse_promotion(raw: dict[str, Any]) -> dict[str, Any]:
         "end": (raw.get("periodEnd") or "")[:10],
         "store_only": bool(raw.get("storeOnly")),
         "product_ids": [int(i) for i in raw.get("productIds") or [] if _num(i)],
+        "image": small,
+        "image_large": images[-1]["url"] if images else None,
+        "products": products,
     }
 
 

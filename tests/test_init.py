@@ -50,7 +50,8 @@ DETAILS = {
 
 def promo(pid: str, title: str, label: str, start: str, end: str, ids: list[int]) -> dict[str, Any]:
     return {"id": pid, "title": title, "label": label, "category": "Vis", "start": start, "end": end,
-            "store_only": False, "product_ids": ids}
+            "store_only": False, "product_ids": ids, "image": f"https://img/{pid}.png", "image_large": None,
+            "products": [{"id": i, "title": f"Product {i}", "brand": "AH", "unit": "1 st", "price": 2.0 + i, "was": None} for i in ids]}
 
 
 FOLDER = {
@@ -550,3 +551,27 @@ def test_folder_periods_feed_the_cycle(hass: HomeAssistant) -> None:
     assert c["status"] == "predicted" and c["next_start"] == "2026-09-28"
     now, nxt = t.bonus_status(5, date(2026, 11, 1))
     assert now["label"] == "Feestfavoriet" and nxt is None
+
+
+async def test_bonus_card_data(hass: HomeAssistant, mock_api, hass_ws_client) -> None:
+    entry = make_entry()
+    entry.add_to_hass(hass)
+    with patch("custom_components.ah_laatste_kans.products.dt_util.now", return_value=dt_util.as_local(dt_util.parse_datetime("2026-11-05T12:00:00+01:00"))):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+    state = hass.states.get("sensor.ah_laatste_kans_bonus_folder")
+    assert state.state == "1" and state.attributes["bonus_folder"] is True
+    assert [w["current"] for w in state.attributes["weeks"]] == [True, False]
+
+    client = await hass_ws_client(hass)
+    await client.send_json({"id": 1, "type": "ah_laatste_kans/bonus"})
+    view = (await client.receive_json())["result"]
+    assert [p["id"] for p in view["promotions"]] == ["p1", "p2"]
+    salmon = view["promotions"][1]
+    assert salmon["count"] == 2 and salmon["price"] == 4.0 and salmon["url"].endswith("/bonus/groep/p2")
+    assert view["promotions"][0]["url"].endswith("/producten/product/wi1")  # one product: straight to it
+
+    with patch(f"{API}.bonus_product_images", AsyncMock(return_value={2: "https://img/p2-2.png"})):
+        await client.send_json({"id": 2, "type": "ah_laatste_kans/bonus_products", "promotion_id": "p2"})
+        res = await client.receive_json()
+    assert res["result"]["images"] == {"2": "https://img/p2-2.png"}

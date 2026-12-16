@@ -33,6 +33,8 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     await hass.http.async_register_static_paths([StaticPathConfig(CARD_URL, str(card), False)])
     add_extra_js_url(hass, f"{CARD_URL}?v={VERSION}")
     websocket_api.async_register_command(hass, ws_product)
+    websocket_api.async_register_command(hass, ws_bonus)
+    websocket_api.async_register_command(hass, ws_bonus_products)
     return True
 
 
@@ -53,6 +55,40 @@ def ws_product(hass: HomeAssistant, connection: websocket_api.ActiveConnection, 
             connection.send_result(msg["id"], info)
             return
     connection.send_error(msg["id"], "not_found", "Product niet gevonden")
+
+
+def _trackers(hass: HomeAssistant, country: str | None) -> list[Any]:
+    trackers = hass.data.get(DOMAIN, {}).get("trackers", {})
+    return [t for c, t in trackers.items() if country in (None, c)]
+
+
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/bonus", vol.Optional("country"): str})
+@callback
+def ws_bonus(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    """This week's and next week's bonus folder, for the bonus card."""
+    for tracker in _trackers(hass, msg.get("country")):
+        if tracker.view["promotions"]:
+            connection.send_result(msg["id"], {"country": tracker.country, **tracker.view})
+            return
+    connection.send_result(msg["id"], {"country": msg.get("country"), "weeks": [], "promotions": [], "updated": None})
+
+
+@websocket_api.websocket_command(
+    {vol.Required("type"): f"{DOMAIN}/bonus_products", vol.Required("promotion_id"): str, vol.Optional("country"): str}
+)
+@websocket_api.async_response
+async def ws_bonus_products(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    """Pictures of the products of one promotion."""
+    for tracker in _trackers(hass, msg.get("country")):
+        if any(p["id"] == msg["promotion_id"] for p in tracker.view["promotions"]):
+            try:
+                images = await tracker.async_promotion_images(msg["promotion_id"])
+            except Exception as err:  # noqa: BLE001 - AH errors go back to the card
+                connection.send_error(msg["id"], "ah_error", str(err))
+                return
+            connection.send_result(msg["id"], {"images": {str(k): v for k, v in images.items()}})
+            return
+    connection.send_error(msg["id"], "not_found", "Aanbieding niet gevonden")
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: AHConfigEntry) -> bool:

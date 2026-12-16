@@ -24,7 +24,7 @@ async def async_setup_entry(
     coordinator = entry.runtime_data
     stores: dict[str, dict[str, str]] = entry.options.get(CONF_STORES, {})
     entities: list[SensorEntity] = [AHStoreSensor(coordinator, store) for store in stores.values()]
-    entities += [AHTotalSensor(coordinator), AHWatchlistSensor(coordinator), AHBonusWatchSensor(coordinator)]
+    entities += [AHTotalSensor(coordinator), AHWatchlistSensor(coordinator), AHBonusWatchSensor(coordinator), AHBonusSensor(coordinator)]
     async_add_entities(entities)
 
 
@@ -143,6 +143,37 @@ class AHTotalSensor(AHHubSensor):
             "stores": len(stores),
             "updated": (self.coordinator.data or {}).get("updated"),
             "top": everything[:10],
+        }
+
+
+class AHBonusSensor(AHHubSensor):
+    """This week's bonus folder: number of promotions. The bonus card reads the folder itself (websocket)."""
+
+    _attr_translation_key = "bonus"
+    _attr_icon = "mdi:tag-multiple-outline"
+    _attr_native_unit_of_measurement = "aanbiedingen"
+
+    def __init__(self, coordinator: AHCoordinator) -> None:
+        super().__init__(coordinator, "bonus")
+
+    @property
+    def _view(self) -> dict[str, Any]:
+        return self.coordinator.tracker.view
+
+    @property
+    def native_value(self) -> int | None:
+        weeks = [w for w in self._view["weeks"] if w["current"]]
+        return sum(w["count"] for w in weeks) if weeks else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        return {
+            "integration": DOMAIN,
+            "bonus_folder": True,
+            "country": self.coordinator.tracker.country,
+            "weeks": self._view["weeks"],
+            "updated": self._view["updated"],
+            "todo_list": self.coordinator.config_entry.options.get(CONF_TODO_LIST) or None,
         }
 
 

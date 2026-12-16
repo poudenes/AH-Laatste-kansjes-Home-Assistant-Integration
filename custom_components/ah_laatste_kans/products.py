@@ -105,6 +105,9 @@ class ProductTracker:
         self._folder_store: Store[dict[str, Any]] = Store(hass, 1, f"{DOMAIN}.bonus_folder_{country.lower()}")
         self.folder: dict[str, Any] | None = None
         self._folder_tried: datetime | None = None
+        # This week's and next week's folder with every product and price, for the bonus card (memory only).
+        self.view: dict[str, Any] = {"weeks": [], "promotions": [], "updated": None}
+        self.api: AHApi | None = None
         self._lock = asyncio.Lock()
 
     async def async_load(self) -> None:
@@ -120,25 +123,32 @@ class ProductTracker:
 
     async def _update_folder(self, api: AHApi, now: datetime, today: date) -> None:
         assert self.folder is not None
+        self.api = api
         checked = self.folder.get("checked")
-        if checked and now - datetime.fromisoformat(checked) < FOLDER_EVERY:
+        # After a restart the card needs the folder again, so read it then too.
+        if self.view["promotions"] and checked and now - datetime.fromisoformat(checked) < FOLDER_EVERY:
             return
         if self._folder_tried and now - self._folder_tried < FOLDER_RETRY:
             return
         self._folder_tried = now
         try:
             periods = await api.bonus_periods()
-            weeks = {(p["start"], p["end"]) for p in periods}
-            for start, end in list(weeks):
+            current = {(p["start"], p["end"]) for p in periods}
+            weeks = set(current)
+            for start, end in current:
                 # The week after it: AH shows it from Friday (before that only a few promotions).
                 nxt = _day(end) + timedelta(days=1)
                 weeks.add((nxt.isoformat(), (nxt + timedelta(days=6)).isoformat()))
             promotions = []
+            per_week: dict[tuple[str, str], int] = {}
             for start, end in sorted(weeks):
-                promotions += await api.bonus_folder(start, end)
+                found = await api.bonus_folder(start, end)
+                per_week[(start, end)] = len(found)
+                promotions += found
         except AHError as err:  # the folder is a nice-to-have
             _LOGGER.debug("Bonusfolder ophalen mislukt: %s", err)
             return
+        self._make_view(promotions, sorted(weeks), current, per_week, now)
         segments, index = self.folder["segments"], self.folder["products"]
         for promo in promotions:
             if not promo["start"] or not promo["end"]:
@@ -158,6 +168,52 @@ class ProductTracker:
         self.folder["checked"] = now.isoformat()
         self.folder["weeks"] = sorted({w[0] for w in weeks} | set(self.folder.get("weeks") or []))[-60:]
         self._folder_store.async_delay_save(lambda: self.folder, 10)
+
+    def _make_view(
+        self,
+        promotions: list[dict[str, Any]],
+        weeks: list[tuple[str, str]],
+        current: set[tuple[str, str]],
+        per_week: dict[tuple[str, str], int],
+        now: datetime,
+    ) -> None:
+        from .const import COUNTRIES
+
+        webshop = COUNTRIES.get(self.country, COUNTRIES["NL"])["webshop"]
+        seen: dict[str, dict[str, Any]] = {}
+        for promo in promotions:
+            if not promo["start"] or not promo["end"] or promo["id"] in seen:
+                continue  # a promotion of several weeks comes back in every week
+            products = promo.get("products") or []
+            cheapest = min((x for x in products if x["price"] is not None), key=lambda x: x["price"], default=None)
+            url = f"{webshop}/bonus/groep/{promo['id']}"
+            if len(products) == 1:
+                url = f"{webshop}/producten/product/wi{products[0]['id']}"
+            seen[promo["id"]] = {
+                **{k: promo.get(k) for k in ("id", "title", "label", "category", "start", "end", "store_only", "image", "image_large")},
+                "url": url,
+                "count": len(products) or len(promo["product_ids"]),
+                "price": cheapest["price"] if cheapest else None,
+                "was": cheapest["was"] if cheapest else None,
+                # compact: [id, title, brand, unit, price, was]
+                "products": [[x["id"], x["title"], x["brand"], x["unit"], x["price"], x["was"]] for x in products],
+            }
+        self.view = {
+            "weeks": [
+                {"start": start, "end": end, "current": (start, end) in current, "count": per_week.get((start, end), 0)}
+                for start, end in weeks
+            ],
+            "promotions": list(seen.values()),
+            "updated": now.isoformat(),
+            "webshop": webshop,
+        }
+
+    async def async_promotion_images(self, promotion_id: str) -> dict[int, str]:
+        """Pictures of the products of one promotion (asked by the bonus card)."""
+        promo = next((p for p in self.view["promotions"] if p["id"] == str(promotion_id)), None)
+        if promo is None or self.api is None:
+            return {}
+        return await self.api.bonus_product_images(promo["id"], promo["start"], promo["end"])
 
     def _folder_segments(self, product_id: int | str) -> list[dict[str, Any]]:
         folder = self.folder or {}

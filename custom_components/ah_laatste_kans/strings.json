@@ -97,6 +97,9 @@
       "totaal": {
         "name": "Laatste Kans total"
       },
+      "bonus": {
+        "name": "Bonus folder"
+      },
       "volglijst_bonus": {
         "name": "Bonus watchlist next week"
       },

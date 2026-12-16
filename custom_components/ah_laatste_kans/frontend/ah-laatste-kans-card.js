@@ -14,6 +14,7 @@
  *   max_price: 1.40          # ... up to and including this price (euro)
  *   best_before: tomorrow    # THT filter: today | tomorrow | day_after_tomorrow | until_tomorrow |
  *                            # until_day_after_tomorrow | after_today | after_tomorrow | min_3_days | min_4_days
+ *   only_bonus: false        # only products that are also in the bonus (switch "Extra bonus" in the card)
  *   sort: discount           # discount | saving | price | expiry | name
  *   group_by_category: false # products per product group (like the AH app); checkbox "Groeperen" in the card
  *   group_by_store: true     # false = one grid over all stores
@@ -45,7 +46,7 @@
  *     group: default
  *     group: 15px            # product group headers (when grouping)
  */
-const CARD_VERSION = "0.1.28";
+const CARD_VERSION = "0.1.29";
 const ALL_STORES = "Alle winkels";  // first option of the select entity
 
 const esc = (s) =>
@@ -240,220 +241,9 @@ function kansRate(n) {
   return ["Vaak te vinden", "Ligt bijna altijd; geen haast nodig."];
 }
 
-class AHLaatsteKansCard extends HTMLElement {
-  setConfig(config) {
-    this._config = {
-      title: "Laatste Kansjes",
-      min_discount: 0,
-      sort: "discount",
-      group_by_store: true,
-      max_items: 0,
-      columns: 0,
-      show_images: true,
-      show_controls: true,
-      cart: true,
-      view: "tiles",
-      ...(config || {}),
-    };
-    this._ui = {
-      text: "",
-      // Discount filter: "min:40" = 40% or more, "eq:40" = exactly 40%.
-      disc: Number(this._config.exact_discount)
-        ? `eq:${Number(this._config.exact_discount)}`
-        : `min:${Number(this._config.min_discount) || 0}`,
-      minPrice: price(this._config.min_price),
-      maxPrice: price(this._config.max_price),
-      expiry: expiryValue(this._config.best_before),
-      sort: SORTS[this._config.sort] ? this._config.sort : "discount",
-      // `sort: group` was the old way to turn grouping on.
-      group: !!this._config.group_by_category || this._config.sort === "group",
-      view: this._config.view === "list" ? "list" : "tiles",
-    };
-    // What you chose in the card (Groeperen, discount, price, sort) survives a refresh, per card and per device.
-    Object.assign(this._ui, this._loadUi());
-    this._built = false;
-    this._sig = null;
-    this._cart = [];          // products behind the cart buttons, by index
-    this._shown = [];         // products behind the pictures (product overview), by index
-    this._onList = new Map(); // todo entity -> names of open items on that list (button is ticked)
-    this._listsSig = null;
-  }
-
-  // Key per card: its title and which stores it shows, so two cards keep their own choices.
-  _uiKey() {
-    const c = this._config;
-    return "ah-laatste-kans-card:" + JSON.stringify([c.title, c.stores, c.entities, c.store_select]);
-  }
-
-  _loadUi() {
-    if (this._config.remember === false) return {};
-    try {
-      const saved = JSON.parse(localStorage.getItem(this._uiKey()) || "{}");
-      const ui = {};
-      if (typeof saved.group === "boolean") ui.group = saved.group;
-      if (/^(min|eq):\d+$/.test(saved.disc || "")) ui.disc = saved.disc;
-      if (SORTS[saved.sort]) ui.sort = saved.sort;
-      for (const k of ["minPrice", "maxPrice"]) if (k in saved) ui[k] = price(saved[k]);
-      if (typeof saved.expiry === "string") ui.expiry = expiryValue(saved.expiry);
-      if (saved.view === "tiles" || saved.view === "list") ui.view = saved.view;
-      return ui;
-    } catch (err) {
-      return {};
-    }
-  }
-
-  _uiChanged() {
-    if (this._config.remember !== false) {
-      const { group, disc, sort, minPrice, maxPrice, expiry, view } = this._ui;
-      try {
-        localStorage.setItem(this._uiKey(), JSON.stringify({ group, disc, sort, minPrice, maxPrice, expiry, view }));
-      } catch (err) {
-        /* private mode or storage full: just do not remember */
-      }
-    }
-    this._renderList();
-  }
-
-  set hass(hass) {
-    this._hass = hass;
-    if (!this._built) this._build();
-    const sig = [...this._entities(), ...this._selectEntities()]
-      .map((id) => (hass.states[id] ? hass.states[id].last_updated : "x"))
-      .join("|");
-    if (sig !== this._sig) {
-      this._sig = sig;
-      this._renderList();
-    }
-    // The todo lists themselves: their state (open items) changes when something is added, ticked off or removed,
-    // also from another device or the todo panel.
-    const lists = this._todoLists();
-    const listsSig = lists.map((id) => `${id}:${hass.states[id]?.last_updated}`).join("|");
-    if (listsSig !== this._listsSig) {
-      this._listsSig = listsSig;
-      this._loadLists(lists);
-    }
-  }
-
-  _todoLists() {
-    if (!this._config.cart || !this._hass) return [];
-    const ids = this._entities().map((id) => this._hass.states[id]?.attributes.todo_list).filter((id) => id && this._hass.states[id]);
-    return [...new Set(ids)];
-  }
-
-  async _loadLists(lists) {
-    const run = (this._listsRun = (this._listsRun || 0) + 1);
-    const map = new Map();
-    await Promise.all(
-      lists.map(async (id) => {
-        try {
-          const res = await this._hass.callWS({ type: "todo/item/list", entity_id: id });
-          map.set(id, new Set((res.items || []).filter((t) => t.status !== "completed").map((t) => t.summary)));
-        } catch (err) {
-          map.set(id, this._onList.get(id) || new Set());
-        }
-      })
-    );
-    if (run !== this._listsRun) return;  // a newer load is under way
-    this._onList = map;
-    this._renderList();
-  }
-
-  getCardSize() {
-    return 8;
-  }
-
-  static getStubConfig() {
-    return {};
-  }
-
-  // All store sensors this card may show: `entities`, or every store of the integration, narrowed by `stores`.
-  _entities() {
-    if (!this._hass) return [];
-    let ids;
-    if (Array.isArray(this._config.entities) && this._config.entities.length) {
-      ids = this._config.entities;
-    } else {
-      ids = Object.keys(this._hass.states)
-        .filter((id) => {
-          const a = this._hass.states[id].attributes || {};
-          return id.startsWith("sensor.") && a.integration === "ah_laatste_kans" && Array.isArray(a.items);
-        })
-        .sort();
-    }
-    const names = [].concat(this._config.stores || []).map((n) => String(n).trim().toLowerCase()).filter(Boolean);
-    if (!names.length) return ids;
-    return ids.filter((id) => {
-      const a = (this._hass.states[id] || {}).attributes || {};
-      const label = String(a.store || a.friendly_name || id).toLowerCase();
-      return names.some((n) => label.includes(n));
-    });
-  }
-
-  // The select entities that pick one store: one per hub (AH account / postcode) of the integration.
-  _selectEntities() {
-    const opt = this._config.store_select;
-    if (!opt || !this._hass) return [];
-    if (typeof opt === "string" || Array.isArray(opt)) return [].concat(opt).filter((id) => this._hass.states[id]);
-    const reg = this._hass.entities || {};
-    return Object.keys(this._hass.states)
-      .filter((id) => id.startsWith("select.") && reg[id]?.platform === "ah_laatste_kans")
-      .sort();
-  }
-
-  // The chosen store over all hubs: the first select that is not on 'Alle winkels'.
-  _choice() {
-    for (const id of this._selectEntities()) {
-      const state = this._hass.states[id].state;
-      if (state && state !== ALL_STORES && (this._hass.states[id].attributes.options || []).includes(state)) return state;
-    }
-    return ALL_STORES;
-  }
-
-  // Pick a store in the select of its own hub, and put the other hubs on 'Alle winkels'.
-  _choose(option) {
-    for (const id of this._selectEntities()) {
-      const st = this._hass.states[id];
-      const target = option !== ALL_STORES && (st.attributes.options || []).includes(option) ? option : ALL_STORES;
-      if (st.state !== target) this._hass.callService("select", "select_option", { entity_id: id, option: target });
-    }
-  }
-
-  // The stores to draw right now: the chosen one, or all of them.
-  _shownStores() {
-    const stores = this._entities().map((id) => this._hass.states[id]).filter(Boolean);
-    const choice = this._choice();
-    const chosen = stores.filter((st) => st.attributes.store === choice);
-    // 'Alle winkels', or a store this card does not show: show all of this card's stores.
-    return chosen.length ? chosen : stores;
-  }
-
-  _renderStorePicker() {
-    const picker = this._root.getElementById("store");
-    if (!picker) return;
-    const selects = this._selectEntities();
-    this._root.getElementById("storeField").hidden = !selects.length;
-    if (!selects.length) return;
-    // The stores of every hub, but only those this card may show.
-    const allowed = new Set(this._entities().map((id) => this._hass.states[id]?.attributes.store));
-    const options = [ALL_STORES];
-    for (const id of selects) {
-      for (const o of this._hass.states[id].attributes.options || []) {
-        if (o !== ALL_STORES && allowed.has(o) && !options.includes(o)) options.push(o);
-      }
-    }
-    const html = options.map((o) => `<option value="${esc(o)}">${esc(o)}</option>`).join("");
-    if (picker.innerHTML !== html) picker.innerHTML = html;
-    // A store this card does not show counts as 'Alle winkels' (see _shownStores).
-    const choice = this._choice();
-    picker.value = options.includes(choice) ? choice : ALL_STORES;
-  }
-
-  _build() {
-    this._built = true;
-    const root = this.attachShadow ? this.shadowRoot || this.attachShadow({ mode: "open" }) : this;
-    const c = this._config;
-    root.innerHTML = `
-      <style>
+// Styles of both cards (Laatste Kans and Bonus).
+function cardCss(c) {
+  return `
         :host { display: block; }
         ha-card { overflow: hidden; }
         .head { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 12px 16px 4px; }
@@ -473,7 +263,7 @@ class AHLaatsteKansCard extends HTMLElement {
         .controls .search input::placeholder { color: var(--secondary-text-color); }
         .controls .row {
           display: grid; gap: 8px;
-          grid-template-columns: minmax(0, 0.8fr) minmax(0, 1fr) minmax(0, 1.1fr) minmax(0, 1.1fr) minmax(0, 1fr);
+          grid-template-columns: minmax(0, 0.8fr) minmax(0, 0.8fr) minmax(0, 1fr) minmax(0, 1.1fr) minmax(0, 1.1fr) minmax(0, 1fr);
         }
         @container (max-width: 700px) {
           .controls .row { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
@@ -659,7 +449,226 @@ class AHLaatsteKansCard extends HTMLElement {
         ${fontCss(c.fonts)}
         ${colorCss(c.color || c.colors)}
         .empty { padding: 16px; color: var(--secondary-text-color); text-align: center; }
-      </style>
+`;
+}
+
+class AHLaatsteKansCard extends HTMLElement {
+  setConfig(config) {
+    this._config = {
+      title: "Laatste Kansjes",
+      min_discount: 0,
+      sort: "discount",
+      group_by_store: true,
+      max_items: 0,
+      columns: 0,
+      show_images: true,
+      show_controls: true,
+      cart: true,
+      view: "tiles",
+      ...(config || {}),
+    };
+    this._ui = {
+      text: "",
+      // Discount filter: "min:40" = 40% or more, "eq:40" = exactly 40%.
+      disc: Number(this._config.exact_discount)
+        ? `eq:${Number(this._config.exact_discount)}`
+        : `min:${Number(this._config.min_discount) || 0}`,
+      minPrice: price(this._config.min_price),
+      maxPrice: price(this._config.max_price),
+      expiry: expiryValue(this._config.best_before),
+      sort: SORTS[this._config.sort] ? this._config.sort : "discount",
+      // `sort: group` was the old way to turn grouping on.
+      group: !!this._config.group_by_category || this._config.sort === "group",
+      view: this._config.view === "list" ? "list" : "tiles",
+      // Only Laatste Kans products that are also in the bonus: the bonus comes on top of the sticker discount.
+      bonus: !!this._config.only_bonus,
+    };
+    // What you chose in the card (Groeperen, discount, price, sort) survives a refresh, per card and per device.
+    Object.assign(this._ui, this._loadUi());
+    this._built = false;
+    this._sig = null;
+    this._cart = [];          // products behind the cart buttons, by index
+    this._shown = [];         // products behind the pictures (product overview), by index
+    this._onList = new Map(); // todo entity -> names of open items on that list (button is ticked)
+    this._listsSig = null;
+  }
+
+  // Key per card: its title and which stores it shows, so two cards keep their own choices.
+  _uiKey() {
+    const c = this._config;
+    return "ah-laatste-kans-card:" + JSON.stringify([c.title, c.stores, c.entities, c.store_select]);
+  }
+
+  _loadUi() {
+    if (this._config.remember === false) return {};
+    try {
+      const saved = JSON.parse(localStorage.getItem(this._uiKey()) || "{}");
+      const ui = {};
+      if (typeof saved.group === "boolean") ui.group = saved.group;
+      if (/^(min|eq):\d+$/.test(saved.disc || "")) ui.disc = saved.disc;
+      if (SORTS[saved.sort]) ui.sort = saved.sort;
+      for (const k of ["minPrice", "maxPrice"]) if (k in saved) ui[k] = price(saved[k]);
+      if (typeof saved.expiry === "string") ui.expiry = expiryValue(saved.expiry);
+      if (saved.view === "tiles" || saved.view === "list") ui.view = saved.view;
+      if (typeof saved.bonus === "boolean") ui.bonus = saved.bonus;
+      return ui;
+    } catch (err) {
+      return {};
+    }
+  }
+
+  _uiChanged() {
+    if (this._config.remember !== false) {
+      const { group, disc, sort, minPrice, maxPrice, expiry, view, bonus } = this._ui;
+      try {
+        localStorage.setItem(this._uiKey(), JSON.stringify({ group, disc, sort, minPrice, maxPrice, expiry, view, bonus }));
+      } catch (err) {
+        /* private mode or storage full: just do not remember */
+      }
+    }
+    this._renderList();
+  }
+
+  set hass(hass) {
+    this._hass = hass;
+    if (!this._built) this._build();
+    const sig = [...this._entities(), ...this._selectEntities()]
+      .map((id) => (hass.states[id] ? hass.states[id].last_updated : "x"))
+      .join("|");
+    if (sig !== this._sig) {
+      this._sig = sig;
+      this._renderList();
+    }
+    // The todo lists themselves: their state (open items) changes when something is added, ticked off or removed,
+    // also from another device or the todo panel.
+    const lists = this._todoLists();
+    const listsSig = lists.map((id) => `${id}:${hass.states[id]?.last_updated}`).join("|");
+    if (listsSig !== this._listsSig) {
+      this._listsSig = listsSig;
+      this._loadLists(lists);
+    }
+  }
+
+  _todoLists() {
+    if (!this._config.cart || !this._hass) return [];
+    const ids = this._entities().map((id) => this._hass.states[id]?.attributes.todo_list).filter((id) => id && this._hass.states[id]);
+    return [...new Set(ids)];
+  }
+
+  async _loadLists(lists) {
+    const run = (this._listsRun = (this._listsRun || 0) + 1);
+    const map = new Map();
+    await Promise.all(
+      lists.map(async (id) => {
+        try {
+          const res = await this._hass.callWS({ type: "todo/item/list", entity_id: id });
+          map.set(id, new Set((res.items || []).filter((t) => t.status !== "completed").map((t) => t.summary)));
+        } catch (err) {
+          map.set(id, this._onList.get(id) || new Set());
+        }
+      })
+    );
+    if (run !== this._listsRun) return;  // a newer load is under way
+    this._onList = map;
+    this._renderList();
+  }
+
+  getCardSize() {
+    return 8;
+  }
+
+  static getStubConfig() {
+    return {};
+  }
+
+  // All store sensors this card may show: `entities`, or every store of the integration, narrowed by `stores`.
+  _entities() {
+    if (!this._hass) return [];
+    let ids;
+    if (Array.isArray(this._config.entities) && this._config.entities.length) {
+      ids = this._config.entities;
+    } else {
+      ids = Object.keys(this._hass.states)
+        .filter((id) => {
+          const a = this._hass.states[id].attributes || {};
+          return id.startsWith("sensor.") && a.integration === "ah_laatste_kans" && Array.isArray(a.items);
+        })
+        .sort();
+    }
+    const names = [].concat(this._config.stores || []).map((n) => String(n).trim().toLowerCase()).filter(Boolean);
+    if (!names.length) return ids;
+    return ids.filter((id) => {
+      const a = (this._hass.states[id] || {}).attributes || {};
+      const label = String(a.store || a.friendly_name || id).toLowerCase();
+      return names.some((n) => label.includes(n));
+    });
+  }
+
+  // The select entities that pick one store: one per hub (AH account / postcode) of the integration.
+  _selectEntities() {
+    const opt = this._config.store_select;
+    if (!opt || !this._hass) return [];
+    if (typeof opt === "string" || Array.isArray(opt)) return [].concat(opt).filter((id) => this._hass.states[id]);
+    const reg = this._hass.entities || {};
+    return Object.keys(this._hass.states)
+      .filter((id) => id.startsWith("select.") && reg[id]?.platform === "ah_laatste_kans")
+      .sort();
+  }
+
+  // The chosen store over all hubs: the first select that is not on 'Alle winkels'.
+  _choice() {
+    for (const id of this._selectEntities()) {
+      const state = this._hass.states[id].state;
+      if (state && state !== ALL_STORES && (this._hass.states[id].attributes.options || []).includes(state)) return state;
+    }
+    return ALL_STORES;
+  }
+
+  // Pick a store in the select of its own hub, and put the other hubs on 'Alle winkels'.
+  _choose(option) {
+    for (const id of this._selectEntities()) {
+      const st = this._hass.states[id];
+      const target = option !== ALL_STORES && (st.attributes.options || []).includes(option) ? option : ALL_STORES;
+      if (st.state !== target) this._hass.callService("select", "select_option", { entity_id: id, option: target });
+    }
+  }
+
+  // The stores to draw right now: the chosen one, or all of them.
+  _shownStores() {
+    const stores = this._entities().map((id) => this._hass.states[id]).filter(Boolean);
+    const choice = this._choice();
+    const chosen = stores.filter((st) => st.attributes.store === choice);
+    // 'Alle winkels', or a store this card does not show: show all of this card's stores.
+    return chosen.length ? chosen : stores;
+  }
+
+  _renderStorePicker() {
+    const picker = this._root.getElementById("store");
+    if (!picker) return;
+    const selects = this._selectEntities();
+    this._root.getElementById("storeField").hidden = !selects.length;
+    if (!selects.length) return;
+    // The stores of every hub, but only those this card may show.
+    const allowed = new Set(this._entities().map((id) => this._hass.states[id]?.attributes.store));
+    const options = [ALL_STORES];
+    for (const id of selects) {
+      for (const o of this._hass.states[id].attributes.options || []) {
+        if (o !== ALL_STORES && allowed.has(o) && !options.includes(o)) options.push(o);
+      }
+    }
+    const html = options.map((o) => `<option value="${esc(o)}">${esc(o)}</option>`).join("");
+    if (picker.innerHTML !== html) picker.innerHTML = html;
+    // A store this card does not show counts as 'Alle winkels' (see _shownStores).
+    const choice = this._choice();
+    picker.value = options.includes(choice) ? choice : ALL_STORES;
+  }
+
+  _build() {
+    this._built = true;
+    const root = this.attachShadow ? this.shadowRoot || this.attachShadow({ mode: "open" }) : this;
+    const c = this._config;
+    root.innerHTML = `
+      <style>${cardCss(c)}</style>
       <ha-card>
         <div class="head"><div class="title">${esc(c.title)}</div>${c.store_select ? `<label class="field sel store-field" id="storeField" hidden><span class="lbl">Winkel</span><select id="store"></select></label>` : ""}<div class="count" id="count"></div>
           <div class="views" role="group" aria-label="Weergave">
@@ -673,6 +682,8 @@ class AHLaatsteKansCard extends HTMLElement {
                  <div class="row">
                    <label class="field"><span class="lbl">Groeperen</span>
                      <span class="val"><span id="grpText">Uit</span><input id="grp" type="checkbox" class="switch"></span></label>
+                   <label class="field" title="Alleen kansjes die ook in de bonus zijn: bonus én stickerkorting"><span class="lbl">Extra bonus</span>
+                     <span class="val"><span id="bonText">Uit</span><input id="bon" type="checkbox" class="switch"></span></label>
                    <label class="field sel"><span class="lbl">Korting</span>
                      <select id="min"><option value="min:0">Alle kortingen</option>
                        <optgroup label="Vanaf">${DISCOUNTS.slice(0, -1).map((v) => `<option value="min:${v}">≥ ${v}%</option>`).join("")}</optgroup>
@@ -757,6 +768,15 @@ class AHLaatsteKansCard extends HTMLElement {
         grpText.textContent = grp.checked ? "Aan" : "Uit";
         this._uiChanged();
       });
+      const bon = root.getElementById("bon");
+      const bonText = root.getElementById("bonText");
+      bon.checked = this._ui.bonus;
+      bonText.textContent = bon.checked ? "Aan" : "Uit";
+      bon.addEventListener("change", () => {
+        this._ui.bonus = bon.checked;
+        bonText.textContent = bon.checked ? "Aan" : "Uit";
+        this._uiChanged();
+      });
       q.addEventListener("input", () => { this._ui.text = q.value; this._renderList(); });
       min.addEventListener("change", () => { this._ui.disc = min.value; this._uiChanged(); });
       sort.addEventListener("change", () => { this._ui.sort = sort.value; this._uiChanged(); });
@@ -773,6 +793,7 @@ class AHLaatsteKansCard extends HTMLElement {
       .filter((i) => minPrice === null || (i.price ?? -1) >= minPrice - 0.001)
       .filter((i) => maxPrice === null || (i.price ?? Infinity) <= maxPrice + 0.001)
       .filter((i) => expiryMatch(this._ui.expiry, i.expires))
+      .filter((i) => !this._ui.bonus || !!i.bonus)
       .filter((i) => !text || `${i.title} ${i.brand}`.toLowerCase().includes(text))
       .sort(this._ui.group
         ? (a, b) => category(a).localeCompare(category(b), "nl") || SORTS[this._ui.sort].fn(a, b)
@@ -829,15 +850,7 @@ class AHLaatsteKansCard extends HTMLElement {
     const data = { entity_id: todo, item: name };
     // Price, store and date as the item's description, when the list supports that (64 = SET_DESCRIPTION_ON_ITEM).
     const features = this._hass.states[todo]?.attributes.supported_features || 0;
-    if (features & 64) {
-      const exp = expiryInfo(i.expires).text;
-      data.description = [
-        [i.brand, i.unit].filter(Boolean).join(" · "),
-        `${euro(i.price)}${i.was ? ` (was ${euro(i.was)})` : ""}`,
-        i._store_name,
-        exp,
-      ].filter(Boolean).join("\n");
-    }
+    if (features & 64) data.description = this._cartDescription(i);
     try {
       await this._hass.callService("todo", "add_item", data);
       names.add(name);
@@ -973,6 +986,16 @@ class AHLaatsteKansCard extends HTMLElement {
     }
   }
 
+  _cartDescription(i) {
+    return [
+      [i.brand, i.unit].filter(Boolean).join(" · "),
+      `${euro(i.price)}${i.was ? ` (was ${euro(i.was)})` : ""}`,
+      i.bonus ? `Ook bonus: ${i.bonus}` : "",
+      i._store_name,
+      expiryInfo(i.expires).text,
+    ].filter(Boolean).join("\n");
+  }
+
   _toast(message) {
     this.dispatchEvent(new CustomEvent("hass-notification", { detail: { message }, bubbles: true, composed: true }));
   }
@@ -1094,6 +1117,518 @@ class AHLaatsteKansCard extends HTMLElement {
     list.innerHTML = html;
     this._root.getElementById("count").textContent = `${total} kansjes · ${stores.length} winkel${stores.length === 1 ? "" : "s"}`;
   }
+}
+
+/*
+ * AH Bonus card: the complete bonus folder of this week and next week (the same in every store).
+ *
+ *   type: custom:ah-bonus-card
+ *   # all optional:
+ *   title: Bonus
+ *   week: now                # now (this week) | next (next week, from Friday) | all
+ *   sort: name               # name | price | ending | count | category
+ *   group_by_category: false # per product group; switch "Groeperen" in the card
+ *   min_price: 0.50          # cheapest product of the promotion from ...
+ *   max_price: 3             # ... up to and including (euro)
+ *   view: tiles              # tiles | list
+ *   max_items: 0, columns, tile_width, image_size, show_images, show_controls, remember, cart, fonts, color:
+ *                            # as in the Laatste Kans card
+ *
+ * Tap the picture for the promotion with all its products and prices; tap the text to open it at AH; the cart
+ * button puts "Bonus (2 voor 2.99) Alle Bonduelle ..." on the shopping list chosen in the integration settings.
+ */
+const BONUS_SORTS = {
+  name: { label: "Naam", fn: (a, b) => a.title.localeCompare(b.title, "nl") },
+  price: { label: "Laagste prijs", fn: (a, b) => (a.price ?? 999) - (b.price ?? 999) },
+  ending: { label: "Eerst afgelopen", fn: (a, b) => a.end.localeCompare(b.end) || a.title.localeCompare(b.title, "nl") },
+  count: { label: "Meeste producten", fn: (a, b) => b.count - a.count },
+  category: { label: "Productgroep", fn: (a, b) => category(a).localeCompare(category(b), "nl") || a.title.localeCompare(b.title, "nl") },
+};
+const BONUS_WEEKS = { now: "Deze week", next: "Volgende week", all: "Beide weken" };
+
+class AHBonusCard extends AHLaatsteKansCard {
+  setConfig(config) {
+    this._config = {
+      title: "Bonus", sort: "name", week: "now", max_items: 0, columns: 0, show_images: true,
+      show_controls: true, cart: true, view: "tiles", ...(config || {}),
+    };
+    const c = this._config;
+    this._ui = {
+      text: "",
+      group: !!c.group_by_category,
+      week: BONUS_WEEKS[c.week] ? c.week : "now",
+      minPrice: price(c.min_price),
+      maxPrice: price(c.max_price),
+      sort: BONUS_SORTS[c.sort] ? c.sort : "name",
+      view: c.view === "list" ? "list" : "tiles",
+    };
+    Object.assign(this._ui, this._loadUi());
+    this._built = false;
+    this._data = null;
+    this._dataSig = null;
+    this._cart = [];
+    this._shown = [];
+    this._onList = new Map();
+    this._listsSig = null;
+  }
+
+  _uiKey() {
+    return "ah-bonus-card:" + JSON.stringify([this._config.title, this._config.country]);
+  }
+
+  _loadUi() {
+    if (this._config.remember === false) return {};
+    try {
+      const saved = JSON.parse(localStorage.getItem(this._uiKey()) || "{}");
+      const ui = {};
+      if (typeof saved.group === "boolean") ui.group = saved.group;
+      if (BONUS_WEEKS[saved.week]) ui.week = saved.week;
+      if (BONUS_SORTS[saved.sort]) ui.sort = saved.sort;
+      if (saved.view === "tiles" || saved.view === "list") ui.view = saved.view;
+      for (const k of ["minPrice", "maxPrice"]) if (k in saved) ui[k] = price(saved[k]);
+      return ui;
+    } catch (err) {
+      return {};
+    }
+  }
+
+  _uiChanged() {
+    if (this._config.remember !== false) {
+      const { group, week, sort, minPrice, maxPrice, view } = this._ui;
+      try {
+        localStorage.setItem(this._uiKey(), JSON.stringify({ group, week, sort, minPrice, maxPrice, view }));
+      } catch (err) {
+        /* not remembered */
+      }
+    }
+    this._renderList();
+  }
+
+  // The bonus sensor(s) of the integration: their 'updated' says when the folder changed.
+  _bonusSensors() {
+    if (!this._hass) return [];
+    return Object.keys(this._hass.states)
+      .filter((id) => {
+        const a = this._hass.states[id].attributes || {};
+        return id.startsWith("sensor.") && a.bonus_folder && (!this._config.country || a.country === this._config.country);
+      })
+      .sort();
+  }
+
+  _entities() {
+    return this._bonusSensors();
+  }
+
+  set hass(hass) {
+    this._hass = hass;
+    if (!this._built) this._build();
+    const sensors = this._bonusSensors();
+    const sig = sensors.map((id) => hass.states[id].attributes.updated).join("|");
+    if (sig !== this._dataSig) {
+      this._dataSig = sig;
+      this._load();
+    }
+    // Laatste Kans products in your stores: a promotion with one of them gets an extra label.
+    const lkSig = Object.keys(hass.states).filter((id) => hass.states[id].attributes?.integration === "ah_laatste_kans" && Array.isArray(hass.states[id].attributes.items))
+      .map((id) => hass.states[id].last_updated).join("|");
+    if (lkSig !== this._lkSig) {
+      this._lkSig = lkSig;
+      this._lk = new Set();
+      for (const st of Object.values(hass.states)) {
+        if (st.attributes?.integration === "ah_laatste_kans" && Array.isArray(st.attributes.items)) {
+          for (const i of st.attributes.items) this._lk.add(i.product_id);
+        }
+      }
+      this._renderList();
+    }
+    const lists = this._todoLists();
+    const listsSig = lists.map((id) => `${id}:${hass.states[id]?.last_updated}`).join("|");
+    if (listsSig !== this._listsSig) {
+      this._listsSig = listsSig;
+      this._loadLists(lists);
+    }
+  }
+
+  async _load() {
+    if (!this._hass) return;
+    try {
+      const msg = { type: "ah_laatste_kans/bonus" };
+      if (this._config.country) msg.country = this._config.country;
+      this._data = await this._hass.callWS(msg);
+    } catch (err) {
+      this._data = { error: err.message || String(err), weeks: [], promotions: [] };
+    }
+    this._renderList();
+  }
+
+  _build() {
+    this._built = true;
+    const root = this.shadowRoot || this.attachShadow({ mode: "open" });
+    const c = this._config;
+    root.innerHTML = `
+      <style>${cardCss(c)}
+        .sticker.bonus { background: #ff7900; transform: none; border-radius: 8px; max-width: calc(100% - 60px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .controls .row.bonus-row { grid-template-columns: minmax(0, 0.8fr) minmax(0, 1fr) minmax(0, 1.2fr) minmax(0, 1fr); }
+        @container (max-width: 700px) { .controls .row.bonus-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } }
+        .chip.lab { background: #ff7900; color: #fff; }
+        .chip.lk { background: #d32f2f; color: #fff; }
+        .chip.next { background: #0a7fd8; color: #fff; }
+        .item .lkline { margin-top: 2px; }
+        .brow.item {
+          display: grid; align-items: center; gap: 10px; padding: 8px 4px; border: none; border-radius: 0; background: none;
+          border-bottom: 1px solid var(--divider-color);
+          grid-template-columns: 40px 56px minmax(0, 2.6fr) minmax(0, 1fr) minmax(0, 0.9fr) minmax(0, 1.2fr);
+        }
+        .brow .cart { position: static; width: 36px; height: 36px; border-radius: 50%; }
+        .brow .cart-ph { width: 36px; }
+        .brow .img { height: 56px; width: 56px; }
+        .brow .t { min-height: 0; }
+        .brow .info { gap: 2px; }
+        .brow .prices { flex-wrap: wrap; gap: 4px 6px; }
+        @container (max-width: 520px) {
+          .brow.item {
+            grid-template-columns: 36px 56px auto minmax(0, 1fr); row-gap: 4px;
+            grid-template-areas: "cart img info info" "cart img lab price" "cart img when when";
+          }
+          .brow > .cart, .brow > .cart-ph { grid-area: cart; }
+          .brow > .img { grid-area: img; }
+          .brow > .info { grid-area: info; }
+          .brow > .c-lab { grid-area: lab; }
+          .brow > .c-price { grid-area: price; white-space: nowrap; }
+          .brow > .c-when { grid-area: when; }
+        }
+        .ov .plist { display: flex; flex-direction: column; }
+        .ov .prow { display: grid; grid-template-columns: 44px minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 6px 0; border-top: 1px solid var(--divider-color); color: inherit; text-decoration: none; }
+        .ov .prow:hover .pt { text-decoration: underline; }
+        .ov .prow .pic { width: 44px; height: 44px; border-radius: 8px; }
+        .ov .prow .pt { font-weight: 600; font-size: 0.95em; }
+        .ov .prow .pp { text-align: right; white-space: nowrap; }
+        .ov .prow .pp .now { font-size: 1em; }
+      </style>
+      <ha-card>
+        <div class="head"><div class="title">${esc(c.title)}</div><div class="count" id="count"></div>
+          <div class="views" role="group" aria-label="Weergave">
+            <button id="vTiles" title="Tegels"><ha-icon icon="mdi:view-grid-outline"></ha-icon></button>
+            <button id="vList" title="Lijst"><ha-icon icon="mdi:view-list"></ha-icon></button>
+          </div></div>
+        ${c.show_controls ? `<div class="controls">
+          <div class="search"><ha-icon icon="mdi:magnify"></ha-icon><input id="q" type="search" placeholder="Zoek aanbieding, product of merk"></div>
+          <div class="row bonus-row">
+            <label class="field"><span class="lbl">Groeperen</span>
+              <span class="val"><span id="grpText">Uit</span><input id="grp" type="checkbox" class="switch"></span></label>
+            <label class="field sel"><span class="lbl">Week</span>
+              <select id="week">${Object.entries(BONUS_WEEKS).map(([k, l]) => `<option value="${k}">${l}</option>`).join("")}</select></label>
+            <div class="field price"><span class="lbl">Prijs (€)</span>
+              <span class="val"><input id="pmin" type="text" inputmode="decimal" placeholder="van" title="Goedkoopste product vanaf">tot<input id="pmax" type="text" inputmode="decimal" placeholder="tot" title="Goedkoopste product tot en met"></span></div>
+            <label class="field sel"><span class="lbl">Sorteren</span>
+              <select id="sort">${Object.entries(BONUS_SORTS).map(([k, s]) => `<option value="${k}">${s.label}</option>`).join("")}</select></label>
+          </div></div>` : ""}
+        <div id="list"></div>
+      </ha-card>
+      <dialog class="ov" id="ov"></dialog>`;
+    this._root = root;
+    root.getElementById("list").addEventListener("click", (ev) => {
+      const btn = ev.target.closest && ev.target.closest(".cart");
+      if (btn) {
+        ev.preventDefault();
+        this._toggleCart(btn);
+        return;
+      }
+      const pic = ev.target.closest && ev.target.closest(".img[data-p]");
+      if (pic) {
+        ev.preventDefault();
+        this._openOverview(this._shown[Number(pic.dataset.p)]);
+      }
+    });
+    const ov = root.getElementById("ov");
+    ov.addEventListener("click", (ev) => {
+      if (ev.target === ov || ev.target.closest(".x")) ov.close();
+      const cart = ev.target.closest(".ov-cart");
+      if (cart) this._toggleCart(cart, true);
+      const share = ev.target.closest(".ov-share");
+      if (share) this._share(this._ovItem);
+    });
+    const setView = (view) => {
+      this._ui.view = view;
+      root.getElementById("vTiles").classList.toggle("on", view === "tiles");
+      root.getElementById("vList").classList.toggle("on", view === "list");
+    };
+    setView(this._ui.view);
+    root.getElementById("vTiles").addEventListener("click", () => { setView("tiles"); this._uiChanged(); });
+    root.getElementById("vList").addEventListener("click", () => { setView("list"); this._uiChanged(); });
+    if (c.show_controls) {
+      const q = root.getElementById("q");
+      q.addEventListener("input", () => { this._ui.text = q.value; this._renderList(); });
+      const grp = root.getElementById("grp");
+      const grpText = root.getElementById("grpText");
+      grp.checked = this._ui.group;
+      grpText.textContent = grp.checked ? "Aan" : "Uit";
+      grp.addEventListener("change", () => { this._ui.group = grp.checked; grpText.textContent = grp.checked ? "Aan" : "Uit"; this._uiChanged(); });
+      const week = root.getElementById("week");
+      week.value = this._ui.week;
+      week.addEventListener("change", () => { this._ui.week = week.value; this._uiChanged(); });
+      const sort = root.getElementById("sort");
+      sort.value = this._ui.sort;
+      sort.addEventListener("change", () => { this._ui.sort = sort.value; this._uiChanged(); });
+      const pmin = root.getElementById("pmin");
+      const pmax = root.getElementById("pmax");
+      pmin.value = priceText(this._ui.minPrice);
+      pmax.value = priceText(this._ui.maxPrice);
+      pmin.addEventListener("input", () => { this._ui.minPrice = price(pmin.value); this._uiChanged(); });
+      pmax.addEventListener("input", () => { this._ui.maxPrice = price(pmax.value); this._uiChanged(); });
+    }
+  }
+
+  _todoLists() {
+    if (!this._config.cart || !this._hass) return [];
+    const ids = this._bonusSensors().map((id) => this._hass.states[id]?.attributes.todo_list).filter((id) => id && this._hass.states[id]);
+    return [...new Set(ids)];
+  }
+
+  _listName(i) {
+    return `Bonus (${i.label}) ${i.title}`;
+  }
+
+  _cartDescription(i) {
+    return [
+      `${i.count > 1 ? `${i.count} producten, vanaf ` : ""}${euro(i.price)}`,
+      i.category,
+      this._when(i).text,
+      i.store_only ? "Alleen in de winkel" : "",
+    ].filter(Boolean).join("\n");
+  }
+
+  _weeks() {
+    const weeks = (this._data && this._data.weeks) || [];
+    return { now: weeks.filter((w) => w.current), next: weeks.filter((w) => !w.current) };
+  }
+
+  // Valid in which of the two weeks.
+  _inWeek(p, which) {
+    const overlaps = (w) => p.start <= w.end && p.end >= w.start;
+    const { now, next } = this._weeks();
+    if (which === "now") return now.some(overlaps);
+    if (which === "next") return next.some(overlaps);
+    return now.some(overlaps) || next.some(overlaps);
+  }
+
+  _when(p) {
+    const days = daysLeft(p.start);
+    if (days > 0) return { text: `vanaf ${dateText(p.start, { weekday: "short", day: "numeric", month: "short" })}`, next: true };
+    const left = daysLeft(p.end);
+    const end = dateText(p.end, { weekday: "short", day: "numeric", month: "short" });
+    return { text: left === 0 ? "t/m vandaag" : `t/m ${end}`, next: false, soon: left <= 1 };
+  }
+
+  _lkCount(p) {
+    if (!this._lk || !this._lk.size) return 0;
+    return (p.products || []).filter((x) => this._lk.has(x[0])).length;
+  }
+
+  _filterPromos() {
+    const all = (this._data && this._data.promotions) || [];
+    const text = this._ui.text.trim().toLowerCase();
+    const { minPrice, maxPrice } = this._ui;
+    const today = new Date().toISOString().slice(0, 10);
+    const sort = BONUS_SORTS[this._ui.sort].fn;
+    return all
+      .filter((p) => p.end >= today && this._inWeek(p, this._ui.week))
+      .filter((p) => minPrice === null || (p.price ?? -1) >= minPrice - 0.001)
+      .filter((p) => maxPrice === null || (p.price ?? Infinity) <= maxPrice + 0.001)
+      .filter((p) => !text || `${p.title} ${p.category || ""} ${(p.products || []).map((x) => `${x[1]} ${x[2]}`).join(" ")}`.toLowerCase().includes(text))
+      .sort(this._ui.group ? (a, b) => category(a).localeCompare(category(b), "nl") || sort(a, b) : sort);
+  }
+
+  _priceHtml(p) {
+    return `${p.was ? `<span class="was">${euro(p.was)}</span>` : ""}<span class="now">${p.count > 1 && p.price !== null ? `<small>vanaf</small> ` : ""}${euro(p.price)}</span>`;
+  }
+
+  _itemHtml(p) {
+    this._shown.push(p);
+    const n = this._shown.length - 1;
+    const w = this._when(p);
+    const lk = this._lkCount(p);
+    const img = this._config.show_images
+      ? `<button class="img" data-p="${n}" title="Alle producten">${p.image ? `<img loading="lazy" src="${esc(p.image)}" alt="">` : `<span class="ph">🏷️</span>`}</button>`
+      : "";
+    return `<div class="item">
+      ${img}
+      ${this._cartHtml(p)}
+      <span class="sticker bonus" title="${esc(p.label)}">${esc(p.label)}</span>
+      <a class="info" href="${esc(p.url)}" target="_blank" rel="noreferrer" title="Bekijk bij AH">
+        <div class="t">${esc(p.title)}</div>
+        <div class="muted brand">${p.count > 1 ? `${p.count} producten · ` : ""}${esc(category(p))}</div>
+        <div class="prices">${this._priceHtml(p)}</div>
+        <div class="row"><span class="${w.next ? "" : w.soon ? "urgent" : ""}">${esc(w.text)}</span>${p.store_only ? `<span class="muted">alleen winkel</span>` : ""}</div>
+        ${lk ? `<div class="lkline"><span class="chip lk" title="Ook met Laatste Kans-sticker in je winkel: extra korting">+ Laatste Kans</span></div>` : ""}
+      </a>
+    </div>`;
+  }
+
+  _rowHtml(p) {
+    this._shown.push(p);
+    const n = this._shown.length - 1;
+    const w = this._when(p);
+    const lk = this._lkCount(p);
+    return `<div class="brow item">
+      ${this._cartHtml(p) || `<span class="cart-ph"></span>`}
+      <button class="img" data-p="${n}" title="Alle producten">${p.image ? `<img loading="lazy" src="${esc(p.image)}" alt="">` : `<span class="ph">🏷️</span>`}</button>
+      <a class="info" href="${esc(p.url)}" target="_blank" rel="noreferrer" title="Bekijk bij AH">
+        <span class="t">${esc(p.title)}</span>
+        <span class="muted brand">${p.count > 1 ? `${p.count} producten · ` : ""}${esc(category(p))}${p.store_only ? " · alleen winkel" : ""}</span>
+      </a>
+      <span class="c-lab"><span class="chip lab">${esc(p.label)}</span>${lk ? ` <span class="chip lk">+ LK</span>` : ""}</span>
+      <span class="prices c-price">${this._priceHtml(p)}</span>
+      <span class="c-when"><span class="chip ${w.next ? "next" : w.soon ? "exp urgent" : "cat"}">${esc(w.text)}</span></span>
+    </div>`;
+  }
+
+  _cartHtml(p) {
+    const todo = this._todoLists()[0];
+    if (!todo) return "";
+    p._todo = todo;
+    return super._cartHtml(p);
+  }
+
+  _renderList() {
+    if (!this._root || !this._hass) return;
+    this._cart = [];
+    this._shown = [];
+    const list = this._root.getElementById("list");
+    const count = this._root.getElementById("count");
+    if (!this._bonusSensors().length) {
+      list.innerHTML = `<div class="empty">Geen AH Laatste Kans-integratie gevonden (of nog een oude versie).</div>`;
+      return;
+    }
+    if (!this._data) {
+      list.innerHTML = `<div class="empty">Bonusfolder laden…</div>`;
+      return;
+    }
+    if (this._data.error) {
+      list.innerHTML = `<div class="empty">Bonusfolder niet beschikbaar: ${esc(this._data.error)}</div>`;
+      return;
+    }
+    let promos = this._filterPromos();
+    const total = promos.length;
+    const max = this._ui.group ? 0 : Number(this._config.max_items) || 0;
+    if (max) promos = promos.slice(0, max);
+    const { next } = this._weeks();
+    let note = "";
+    if (this._ui.week === "next" && !total) {
+      note = next.length && next[0].count < 30
+        ? `AH zet de bonus van volgende week meestal op vrijdag online; nu staan er pas ${next[0].count} aanbiedingen.`
+        : "Niets dat past bij je filter.";
+    }
+    const early = this._ui.week === "next" && next.length && next[0].count < 30 && total
+      ? `<div class="muted" style="padding: 0 16px 4px">AH zet de bonus van volgende week meestal op vrijdag online; nu staan er pas ${next[0].count}.</div>`
+      : "";
+    list.innerHTML = promos.length
+      ? `${early}<div class="store">${this._gridHtml(promos, (p) => this._itemHtml(p))}</div>`
+      : `<div class="empty">${note || (this._data.promotions.length ? "Niets dat past bij je filter." : "De bonusfolder is nog niet opgehaald; dat gebeurt bij de volgende update van de integratie.")}</div>`;
+    const week = this._weeks()[this._ui.week === "next" ? "next" : "now"][0];
+    count.textContent = `${total} aanbieding${total === 1 ? "" : "en"}${week && this._ui.week !== "all" ? ` · ${dateText(week.start)} – ${dateText(week.end)}` : ""}`;
+  }
+
+  _gridHtml(items, tile) {
+    if (this._ui.view === "list") tile = (p) => this._rowHtml(p);
+    const wrap = this._ui.view === "list" ? "rows" : "grid";
+    if (!this._ui.group) return `<div class="${wrap}">${items.map(tile).join("")}</div>`;
+    const groups = new Map();
+    for (const p of items) {
+      if (!groups.has(category(p))) groups.set(category(p), []);
+      groups.get(category(p)).push(p);
+    }
+    return [...groups].map(([cat, l]) => `<div class="cat-h">${esc(cat)}<span class="muted">${l.length}</span></div><div class="${wrap}">${l.map(tile).join("")}</div>`).join("");
+  }
+
+  // ---- overview: the promotion with all its products ----
+
+  async _openOverview(p) {
+    if (!p) return;
+    const ov = this._root.getElementById("ov");
+    this._ovItem = p;
+    this._ovImages = {};
+    this._renderOverview(p);
+    if (!ov.open) ov.showModal ? ov.showModal() : ov.setAttribute("open", "");
+    try {
+      const res = await this._hass.callWS({ type: "ah_laatste_kans/bonus_products", promotion_id: p.id });
+      if (this._ovItem === p) {
+        this._ovImages = res.images || {};
+        this._renderOverview(p);
+      }
+    } catch (err) {
+      /* pictures are a nice-to-have */
+    }
+  }
+
+  _renderOverview(p) {
+    const ov = this._root.getElementById("ov");
+    const w = this._when(p);
+    const todo = this._todoLists()[0];
+    const onList = todo && this._isOnList(p, todo);
+    const webshop = (this._data && this._data.webshop) || "https://www.ah.nl";
+    const products = (p.products || []).slice().sort((a, b) => (a[4] ?? 999) - (b[4] ?? 999));
+    const lk = this._lkCount(p);
+    ov.innerHTML = `<div class="ov-in">
+      <button class="x" title="Sluiten" aria-label="Sluiten">×</button>
+      <div class="top">
+        <div class="pic">${p.image_large || p.image ? `<img src="${esc(p.image_large || p.image)}" alt="">` : `<span class="ph">🏷️</span>`}</div>
+        <div>
+          <h2>${esc(p.title)}</h2>
+          <div class="sub">${p.count > 1 ? `${p.count} producten · ` : ""}${esc(category(p))}</div>
+          <div class="pline"><span class="chip lab" style="font-size:1em">${esc(p.label)}</span>${p.price !== null ? `<span class="big">${p.count > 1 ? `<small style="font-size:.5em">vanaf</small> ` : ""}${euro(p.price)}</span>` : ""}${p.was ? `<span class="was">${euro(p.was)}</span>` : ""}</div>
+        </div>
+      </div>
+      <div class="facts">
+        <span>📅 ${esc(dateText(p.start, { weekday: "short", day: "numeric", month: "short" }))} t/m ${esc(dateText(p.end, { weekday: "short", day: "numeric", month: "short" }))}${w.next ? " (nog niet begonnen)" : ""}</span>
+        <span>${p.store_only ? "🏬 Alleen in de winkel" : "🛒 In de winkel en online"}</span>
+      </div>
+      <div class="btns">
+        <a class="btn" href="${esc(p.url)}" target="_blank" rel="noreferrer"><ha-icon icon="mdi:open-in-new"></ha-icon>Bekijk bij AH</a>
+        ${todo ? `<button class="btn fill ov-cart${onList ? " done" : ""}"><ha-icon icon="mdi:cart-${onList ? "check" : "plus"}"></ha-icon><span class="txt">${onList ? "Op je lijst" : "Op boodschappenlijst"}</span></button>` : ""}
+        <button class="btn ov-share"><ha-icon icon="mdi:share-variant"></ha-icon>Deel</button>
+      </div>
+      ${lk ? `<div class="box"><b class="h">🔥 Extra korting</b> ${lk} van deze producten ${lk === 1 ? "heeft" : "hebben"} nu ook een Laatste Kans-sticker in je winkel: de bonus komt bovenop de stickerkorting.</div>` : ""}
+      <div class="plist">${products.map((x) => {
+        const [id, title, brand, unit, now, was] = x;
+        const img = this._ovImages[String(id)];
+        return `<a class="prow" href="${esc(webshop)}/producten/product/wi${esc(id)}" target="_blank" rel="noreferrer">
+          <span class="pic">${img ? `<img loading="lazy" src="${esc(img)}" alt="">` : ""}</span>
+          <span><div class="pt">${esc(title)}${this._lk && this._lk.has(id) ? ` <span class="chip lk">Laatste Kans</span>` : ""}</div><div class="muted">${esc([brand, unit].filter(Boolean).join(" · "))}</div></span>
+          <span class="pp">${was ? `<span class="was">${euro(was)}</span> ` : ""}<span class="now">${euro(now)}</span></span>
+        </a>`;
+      }).join("")}</div>
+    </div>`;
+  }
+
+  async _share(p) {
+    if (!p) return;
+    const text = `AH Bonus: ${p.title} (${p.label}), ${this._when(p).text}`;
+    try {
+      if (navigator.share) await navigator.share({ title: p.title, text, url: p.url });
+      else {
+        await navigator.clipboard.writeText(`${text}\n${p.url}`);
+        this._toast("Link gekopieerd");
+      }
+    } catch (err) {
+      /* cancelled */
+    }
+  }
+
+  getCardSize() {
+    return 8;
+  }
+}
+
+if (!customElements.get("ah-bonus-card")) {
+  customElements.define("ah-bonus-card", AHBonusCard);
+  window.customCards = window.customCards || [];
+  window.customCards.push({
+    type: "ah-bonus-card",
+    name: "AH Bonus",
+    description: "De bonusfolder van deze en volgende week",
+    preview: true,
+  });
 }
 
 if (!customElements.get("ah-laatste-kans-card")) {

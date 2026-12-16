@@ -107,6 +107,7 @@ The entity IDs depend on the language Home Assistant had when you added the inte
 | `sensor.ah_<street>_<nr>_<city>_laatste_kans` (one per store, each its own device) | number of products | `items` (title, brand, price, old price, discount, stock, best-before date, picture, link, product group), `best_discount`, `categories`, address |
 | `sensor.ah_laatste_kans_laatste_kans_total` | total over all stores | `top`: the 10 best deals |
 | `sensor.ah_laatste_kans_laatste_kans_watchlist` | number of watchlist matches | `keywords`, `matches` |
+| `sensor.ah_laatste_kans_bonus_folder` | number of promotions in this week's bonus folder | `weeks` (this week and next week, with their number of promotions), `updated`; the bonus card reads the folder itself |
 | `sensor.ah_laatste_kans_bonus_watchlist_next_week` | number of promotions in next week's bonus folder that match your watchlist | `keywords`, `next_week`, `this_week` (title, deal, product group, start, end, store only, keywords) |
 | `select.ah_laatste_kans_laatste_kans_store` | the store shown in the card | `options`: *Alle winkels* (all stores) + your stores |
 
@@ -163,6 +164,8 @@ The card's own texts are in Dutch (for example *Groeperen* = group, *Alle winkel
 At the top of the card:
 - **Search** for a product or brand.
 - **Groeperen** (group): show the products per product group, as in the AH app.
+- **Extra bonus**: only Laatste Kans products that are **also in the bonus** this week. The bonus comes on top of
+  the sticker discount, so these are the best deals. (`only_bonus: true` in YAML.)
 - **Korting** (discount): *Vanaf* = this discount or more, *Precies* = exactly this discount.
 - **THT** (best-before date): *Precies* = exactly today, tomorrow or the day after; *Uiterlijk* = at the latest
   tomorrow or the day after; *Nog goed* = still good for at least 1, 2, 3 or 4 days.
@@ -326,6 +329,42 @@ The card looks at the list itself: when the product is on it (and not ticked off
 a refresh or on another device. Tick it off or remove it in the list and the button turns blue again. No list
 chosen, or `cart: false`? Then there is no cart button. With several hubs, every product uses the list of its
 own hub.
+
+## The bonus card
+
+A second card shows the **complete bonus folder**: every promotion of this week (and next week), the same in
+every store, so there is no store to pick.
+
+```yaml
+type: custom:ah-bonus-card
+```
+
+- **Tiles or a list**, like the Laatste Kans card. Every promotion shows its deal (*2 voor 2.99*, *25% korting*,
+  *Feestfavoriet*), the product group, the number of products, the lowest price ("vanaf"), and until when it runs.
+- **Picture**: the promotion with **all its products** and their prices; tap a product to open it at AH.
+- **Text**: opens the promotion at AH.
+- **Cart button**: puts `Bonus (2 voor 2.99) Alle Bonduelle …` on your shopping list (the same list as the
+  Laatste Kans card), with the dates in the description.
+- A red **+ Laatste Kans** label when one of its products also has a Laatste Kans sticker in one of your stores:
+  extra discount.
+
+Filter bar: **search** (promotion, product or brand), **Groeperen**, **Week** (*Deze week* / *Volgende week* /
+*Beide weken*), **Prijs (€)** (lowest price of the promotion) and **Sorteren** (name, lowest price, ending first,
+most products, product group). Next week's folder comes online on Friday; before that it only has a few
+promotions.
+
+```yaml
+type: custom:ah-bonus-card
+title: Bonus
+week: now                 # now | next | all
+sort: name                # name | price | ending | count | category
+group_by_category: false
+min_price: 0.50
+max_price: 3
+view: tiles               # tiles | list
+max_items: 0              # 0 = all; ignored when grouping
+# columns, tile_width, image_size, show_images, show_controls, remember, cart, fonts, color: as above
+```
 
 ## Notification for a watchlist match
 

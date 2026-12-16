@@ -142,5 +142,13 @@ def test_parse_promotion() -> None:
                          "periodStart": "2026-12-14", "periodEnd": "2026-12-20", "productIds": [41080, "185765"],
                          "promotionLabels": [{"topText": "2 voor", "centerText": None, "bottomText": "2.99"}]})
     assert p == {"id": "825464", "title": "Alle AH Roerbakgroenten", "label": "2 voor 2.99", "category": "Groente",
-                 "start": "2026-12-14", "end": "2026-12-20", "store_only": True, "product_ids": [41080, 185765]}
+                 "start": "2026-12-14", "end": "2026-12-20", "store_only": True, "product_ids": [41080, 185765],
+                 "image": None, "image_large": None, "products": []}
+    full = parse_promotion({"id": 9, "images": [{"url": "big", "width": 708}, {"url": "small", "width": 200}],
+                            "products": [{"id": 1, "title": "A", "brand": "B", "salesUnitSize": "1 st",
+                                          "price": {"now": {"amount": 1.5}, "was": {"amount": 2.0}}},
+                                         {"id": 2, "title": "C", "price": {"now": {"amount": 2.19}, "was": {"amount": 2.19}}}]})
+    assert (full["image"], full["image_large"]) == ("small", "big")
+    assert full["products"][0] == {"id": 1, "title": "A", "brand": "B", "unit": "1 st", "price": 1.5, "was": 2.0}
+    assert full["products"][1]["was"] is None  # same price: no struck-through price
     assert parse_promotion({"id": 1, "promotionLabels": []})["label"] == "Bonus"
